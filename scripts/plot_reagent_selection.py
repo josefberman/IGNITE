@@ -1,10 +1,5 @@
 #!/usr/bin/env python
-"""Scatter selected reagents on the evaluation split.
-
-Each reagent id gets a stable integer (sorted id order). For every test pair
-the x coordinate is the reagent the rule-based ranker selects, and the y
-coordinate is the reagent the learned planner selects. A hollow circle at
-(label, label) marks the true reagent.
+"""Confusion matrices for reagent selection on the evaluation split.
 
 The gap shown to both models is the child properties minus the parent
 properties, the same target the planner is trained to recover. The rule-based
@@ -93,92 +88,99 @@ def planner_selected(
         return bundle.reagent_names[int(reag_logits.argmax())]
 
 
-def plot(rule_idx, planner_idx, true_idx, out_dir: Path, stem: str) -> None:
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-    import numpy as np
-    from matplotlib.ticker import MultipleLocator
-
-    rng = np.random.default_rng(0)
-    jitter = 0.18
-    x = np.asarray(rule_idx, dtype=float) + rng.uniform(-jitter, jitter, len(rule_idx))
-    y = np.asarray(planner_idx, dtype=float) + rng.uniform(-jitter, jitter, len(planner_idx))
-    true = np.asarray(true_idx, dtype=float)
-    hi = int(max(rule_idx + planner_idx + true_idx))
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    fig, ax = plt.subplots(figsize=(10, 10))
-    ax.scatter(
-        true, true, s=42, facecolors="none", edgecolors="#D55E00",
-        linewidths=1.1, label="True reagent", zorder=3,
-    )
-    ax.scatter(
-        x, y, s=14, c="#0072B2", alpha=0.35, linewidths=0,
-        label="Rule-based (x), planner (y)", zorder=2,
-    )
-    ax.plot([-0.5, hi + 0.5], [-0.5, hi + 0.5], color="0.6", lw=0.8, zorder=1)
-    ax.set_xlim(-0.5, hi + 0.5)
-    ax.set_ylim(-0.5, hi + 0.5)
-    ax.set_aspect("equal")
-    ax.xaxis.set_major_locator(MultipleLocator(1))
-    ax.yaxis.set_major_locator(MultipleLocator(1))
-    ax.tick_params(axis="both", labelsize=5)
-    for label in ax.get_xticklabels():
-        label.set_rotation(90)
-    ax.set_xlabel("Reagent selected by the rule-based model")
-    ax.set_ylabel("Reagent selected by the planner")
-    ax.set_title("Selected reagents on the evaluation set")
-    ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1.0))
-    ax.grid(alpha=0.2)
-    fig.tight_layout()
-    for ext, kw in (("pdf", {}), ("svg", {}), ("png", {"dpi": 200})):
-        fig.savefig(out_dir / f"{stem}.{ext}", **kw)
-    plt.close(fig)
-
-
 def plot_confusion(
     true_idx, pred_idx, n_classes: int, out_dir: Path, stem: str, title: str,
     labels: list[str] | None = None,
+    family_of: dict[str, str] | None = None,
+    family_order: list[str] | None = None,
 ) -> None:
-    """Rows are the true reagent, columns the selected reagent. Color is the row fraction."""
+    """Rows are the true reagent, columns the selected reagent.
+
+    Reagents are grouped by family. Each row is drawn in its true family's
+    color, and the shade is that row's percentage.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
+    from matplotlib.patches import Patch
 
     counts = np.zeros((n_classes, n_classes), dtype=float)
     for truth, pred in zip(true_idx, pred_idx):
         counts[int(truth), int(pred)] += 1
-    row_sum = counts.sum(axis=1, keepdims=True)
-    fraction = np.divide(counts, row_sum, out=np.zeros_like(counts), where=row_sum > 0)
 
     names = labels if labels is not None and len(labels) == n_classes else [str(i) for i in range(n_classes)]
+    family_of = family_of or {}
+    family_order = list(family_order or [])
+    rank = {fam: i for i, fam in enumerate(family_order)}
+
+    def _sort_key(i: int) -> tuple[int, str]:
+        fam = family_of.get(names[i], "")
+        return (rank.get(fam, len(rank)), names[i])
+
+    perm = sorted(range(n_classes), key=_sort_key)
+    counts = counts[np.ix_(perm, perm)]
+    names = [names[i] for i in perm]
+    row_sum = counts.sum(axis=1, keepdims=True)
+    fraction = np.divide(counts, row_sum, out=np.zeros_like(counts), where=row_sum > 0)
+    row_family = [family_of.get(name, "other") for name in names]
+
+    present = []
+    for fam in row_family:
+        if fam not in present:
+            present.append(fam)
+    palette = plt.get_cmap("tab20")
+    fam_color = {
+        fam: np.array(palette(i % palette.N)[:3])
+        for i, fam in enumerate(family_order + [f for f in present if f not in rank])
+    }
+
+    rgb = np.ones((n_classes, n_classes, 3))
+    for i, fam in enumerate(row_family):
+        shade = fraction[i, :, None]
+        rgb[i] = (1.0 - shade) + shade * fam_color.get(fam, np.array([0.45, 0.45, 0.45]))
+
     side = max(8.0, n_classes * 0.22)
     out_dir.mkdir(parents=True, exist_ok=True)
-    fig, ax = plt.subplots(figsize=(side + 1.8, side))
-    image = ax.imshow(fraction, vmin=0, vmax=1, cmap="Blues", origin="upper", aspect="equal")
-    fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04, label="Fraction of true reagent")
+    fig, ax = plt.subplots(figsize=(side + 3.4, side))
+    ax.imshow(rgb, origin="upper", aspect="equal", interpolation="nearest")
     ax.set_xticks(range(n_classes))
     ax.set_yticks(range(n_classes))
     ax.set_xticklabels(names, rotation=90, ha="center", fontsize=6)
     ax.set_yticklabels(names, fontsize=6)
+    for tick, fam in zip(ax.get_xticklabels(), row_family):
+        tick.set_color(fam_color.get(fam, (0.2, 0.2, 0.2)))
+    for tick, fam in zip(ax.get_yticklabels(), row_family):
+        tick.set_color(fam_color.get(fam, (0.2, 0.2, 0.2)))
     ax.tick_params(axis="both", length=2, pad=1)
+    for i in range(1, n_classes):
+        if row_family[i] != row_family[i - 1]:
+            ax.axhline(i - 0.5, color="0.15", lw=0.7)
+            ax.axvline(i - 0.5, color="0.15", lw=0.7)
     ax.set_xlabel("Selected reagent")
     ax.set_ylabel("True reagent")
     ax.set_title(title)
+    ax.legend(
+        [Patch(facecolor=fam_color[fam], edgecolor="none", label=fam) for fam in present],
+        present,
+        title="True family\n(darker = higher %)",
+        frameon=False,
+        loc="upper left",
+        bbox_to_anchor=(1.01, 1.0),
+        fontsize=8,
+        title_fontsize=9,
+    )
     fig.tight_layout()
-    for ext, kw in (("pdf", {}), ("svg", {}), ("png", {"dpi": 200})):
-        fig.savefig(out_dir / f"{stem}.{ext}", **kw)
+    fig.savefig(out_dir / f"{stem}.svg")
     plt.close(fig)
     with (out_dir / f"{stem}.csv").open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
-        w.writerow(["true_index", "selected_index", "count", "row_fraction"])
-        for i in range(n_classes):
-            for j in range(n_classes):
+        w.writerow(["true_reagent", "selected_reagent", "true_family", "count", "row_fraction"])
+        for i, true_name in enumerate(names):
+            for j, selected_name in enumerate(names):
                 if counts[i, j] == 0:
                     continue
-                w.writerow([i, j, int(counts[i, j]), f"{fraction[i, j]:.6g}"])
+                w.writerow([true_name, selected_name, row_family[i], int(counts[i, j]), f"{fraction[i, j]:.6g}"])
 
 
 def main(argv=None) -> int:
@@ -186,6 +188,10 @@ def main(argv=None) -> int:
     ap.add_argument("--data", type=Path, default=ROOT / "data" / "processed" / "modification_pairs.csv")
     ap.add_argument("--checkpoint-dir", type=Path, default=ROOT / "ml" / "checkpoints")
     ap.add_argument("--split", default="test")
+    ap.add_argument("--split-mode", choices=("csv", "random_parent"), default="csv",
+                    help="csv uses the scaffold column. random_parent is the reagent-stratified parent split.")
+    ap.add_argument("--split-fractions", default="0.8,0.1,0.1")
+    ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--out-dir", type=Path, default=ROOT / "docs" / "figures")
     args = ap.parse_args(argv)
@@ -198,6 +204,7 @@ def main(argv=None) -> int:
     from backend.app.services.modification import LearnedPlannerBundle
     from backend.app.services.reaction_primitives import matching_group_ids, matching_reaction_ids
     from backend.app.services.reagents import REAGENTS
+    from backend.app.services.reaction_primitives import list_planner_vocab
     from ml.planner_gap import planner_input_from_parent_target
 
     if not args.data.exists():
@@ -211,6 +218,13 @@ def main(argv=None) -> int:
     usecols = ["split", "parent_smiles", "reagent_id", "reaction_family"]
     usecols += [f"parent_{k}" for k in PROP_COLS] + [f"child_{k}" for k in PROP_COLS]
     df = pd.read_csv(args.data, usecols=usecols)
+    if args.split_mode != "csv":
+        from ml.training.pair_cache import assign_split
+
+        fractions = tuple(float(part) for part in args.split_fractions.split(","))
+        names = pd.Series(["train", "val", "test"])
+        df = df.copy()
+        df["split"] = names.iloc[assign_split(df, args.split_mode, fractions, args.seed)].to_numpy()
     df = df[df["split"] == args.split]
     if args.limit:
         df = df.head(args.limit)
@@ -264,40 +278,43 @@ def main(argv=None) -> int:
     rule_idx = [r[0] for r in rows]
     planner_idx = [r[1] for r in rows]
     true_idx = [r[2] for r in rows]
-    stem = "reagent_selection_eval"
-    plot(rule_idx, planner_idx, true_idx, args.out_dir, stem)
     n_classes = max(codes.values()) + 1
     names = [""] * n_classes
     for rid, idx in codes.items():
         names[idx] = rid
+    family_order, vocab_rows = list_planner_vocab()
+    family_of = {row["reagent_id"]: row["family_id"] for row in vocab_rows}
     plot_confusion(
         true_idx, planner_idx, n_classes, args.out_dir,
         "reagent_confusion_planner", "Planner reagent confusion (evaluation set)",
-        labels=names,
+        labels=names, family_of=family_of, family_order=family_order,
     )
     plot_confusion(
         true_idx, rule_idx, n_classes, args.out_dir,
         "reagent_confusion_rule_based", "Rule-based reagent confusion (evaluation set)",
-        labels=names,
+        labels=names, family_of=family_of, family_order=family_order,
     )
-    points = args.out_dir / f"{stem}.csv"
-    with points.open("w", newline="", encoding="utf-8") as fh:
-        w = csv.writer(fh)
-        w.writerow(["rule_index", "planner_index", "true_index", "rule_reagent", "planner_reagent", "true_reagent"])
-        w.writerows(rows)
     both = sum(a == b == c for a, b, c in zip(rule_idx, planner_idx, true_idx))
+    from backend.app.services.reagents import REAGENTS_BY_ID
+
+    def _same_direction(a: str, b: str) -> bool:
+        ra, rb = REAGENTS_BY_ID.get(a), REAGENTS_BY_ID.get(b)
+        return ra is not None and rb is not None and ra.signs() == rb.signs()
+
+    planner_dir = sum(_same_direction(p, t) for _ri, _pi, _ti, _r, p, t in rows)
+    rule_dir = sum(_same_direction(r, t) for _ri, _pi, _ti, r, _p, t in rows)
     print(
         f"n={len(rows)} planner_correct={sum(a == c for a, c in zip(planner_idx, true_idx)) / len(rows):.3f} "
         f"rule_correct={sum(a == c for a, c in zip(rule_idx, true_idx)) / len(rows):.3f} "
-        f"both_correct={both / len(rows):.3f}"
+        f"both_correct={both / len(rows):.3f} "
+        f"planner_direction={planner_dir / len(rows):.3f} rule_direction={rule_dir / len(rows):.3f}"
     )
     print(f"wrote {code_path}")
     for name in (
-        stem,
         "reagent_confusion_planner",
         "reagent_confusion_rule_based",
     ):
-        print(f"wrote {args.out_dir / (name + '.png')}")
+        print(f"wrote {args.out_dir / (name + '.svg')}")
     return 0
 
 

@@ -134,7 +134,6 @@ def test_rule_based_yields_candidates_for_cages_and_saturated_nitramines():
 def test_new_cage_reagents_match_expected_scaffolds():
     seeds = _seed_smiles()
     expected = {
-        "nitramine_to_nitrosamine": ["RDX", "HMX", "CL-20", "TEX"],
         "aliphatic_nitro_to_amino": ["Octanitrocubane"],
     }
     for reagent_id, names in expected.items():

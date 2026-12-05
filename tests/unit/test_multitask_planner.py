@@ -146,6 +146,33 @@ def test_backend_loads_multitask_checkpoint(tmp_path: Path):
     assert len(out) >= 1
 
 
+def test_stratified_group_split_follows_reagent_shares_without_parent_leak():
+    from ml.training.pair_cache import stratified_group_split
+
+    # One row per parent. Rare reagents must keep their 80/10/10 share.
+    labels = np.concatenate([
+        np.zeros(10, dtype=np.int16),
+        np.ones(10, dtype=np.int16),
+        np.full(80, 2, dtype=np.int16),
+    ])
+    groups = np.arange(len(labels))
+    codes = stratified_group_split(groups, labels, (0.8, 0.1, 0.1), seed=42)
+    for lab in (0, 1, 2):
+        got = np.bincount(codes[labels == lab], minlength=3)
+        assert got.tolist() == [8, 1, 1]
+    # A parent with several rows stays in one split.
+    groups2 = np.repeat(np.arange(30), 4)
+    labels2 = np.repeat(np.arange(30) % 5, 4)
+    codes2 = stratified_group_split(groups2, labels2, (0.8, 0.1, 0.1), seed=42)
+    for g in np.unique(groups2):
+        assert len(set(codes2[groups2 == g].tolist())) == 1
+    assert np.array_equal(codes, stratified_group_split(groups, labels, (0.8, 0.1, 0.1), seed=42))
+    assert not np.array_equal(codes, stratified_group_split(groups, labels, (0.8, 0.1, 0.1), seed=1))
+    # One-row reagents go to the largest fraction.
+    lone = stratified_group_split(np.arange(3), np.arange(3), (0.8, 0.1, 0.1), seed=42)
+    assert lone.tolist() == [0, 0, 0]
+
+
 def test_random_group_split_fractions_and_no_parent_leak():
     from ml.training.pair_cache import random_group_split
 

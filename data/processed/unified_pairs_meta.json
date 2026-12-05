@@ -7,25 +7,73 @@
   "license": "CC0-1.0",
   "method": "Each patent-grant reaction is kept when one reactant component, transformed by one IGNITE reagent SMARTS, sanitizes to one recorded product component. The site atoms are the reacting atoms of that match. Components outside 6-80 heavy atoms, or with no carbon, are ignored. Stereochemistry is dropped so a template match is not rejected for a stereo mark the SMARTS does not write. Duplicate parent/child/reagent rows collapse to one. A stratified sample of 64 parents also gets one hold row: child equals parent, every delta is 0, and the reagent is hold. parent_*, child_*, and delta_* are XGBoost predictions from models/, not properties reported in the patent. The split is a 70/15/15 shuffle of Bemis-Murcko scaffolds.",
   "label_type": "uspto_recorded+xgb_delta",
-  "sha256": "8dd127dc043cb155ad5e0d91d3575a9afa73d2792b954aceab0d1ff341640d2c",
+  "sha256": "b5269a53af92ac48c3c87cd48b2fbce645f44806a3e0e09887025735eba0c1de",
   "seed": 42,
   "n_reactions_read": 179089,
   "n_template_hits": 5075,
   "n_unique_hits": 69,
-  "n_pairs": 64569,
+  "n_pairs": 94033,
   "n_hold": 64,
   "n_dropped_no_property": 0,
-  "n_scaffolds": 18448,
+  "n_scaffolds": 26581,
   "sources": {
-    "uspto_grants_1976_2016": 34271,
-    "vanderlingen_reaction_smiles_2023": 19871,
-    "uspto_applications_2001_2016": 10299,
-    "ord_nonpatent": 64
+    "uspto_grants_1976_2016": 34258,
+    "vanderlingen_reaction_smiles_2023": 19861,
+    "uspto_applications_2001_2016": 10294,
+    "ord_nonpatent": 64,
+    "uspto_2017_2025": 24491,
+    "academic_doi_2006_2026": 805,
+    "vanderlingen_crd_1_44m": 4196
   },
   "licenses": {
     "uspto_grants_1976_2016": "CC0-1.0",
     "uspto_applications_2001_2016": "CC0-1.0",
     "vanderlingen_reaction_smiles_2023": "CC-BY-4.0",
-    "ord_nonpatent": "CC-BY-SA-4.0"
+    "ord_nonpatent": "CC-BY-SA-4.0",
+    "uspto_2017_2025": "CC-BY-4.0",
+    "academic_doi_2006_2026": "CC-BY-4.0",
+    "vanderlingen_crd_1_44m": "CC-BY-4.0"
+  },
+  "open_reaction_append": {
+    "match": {
+      "uspto_2017_2025": {
+        "read": 574377,
+        "kept": 24491
+      },
+      "academic_doi_2006_2026": {
+        "read": 13338,
+        "kept": 805
+      },
+      "vanderlingen_crd_1_44m": {
+        "read": 1446478,
+        "kept": 4201
+      }
+    },
+    "n_appended": 29497,
+    "n_dropped_no_property": 0,
+    "dois": {
+      "uspto_2017_2025": "10.5281/zenodo.23263003",
+      "academic_doi_2006_2026": "10.5281/zenodo.22848999",
+      "vanderlingen_crd_1_44m": "10.5281/zenodo.18109268"
+    }
+  },
+  "reagents_removed_under_8_rows": {
+    "azide_arom": 7,
+    "azide_methyl": 7,
+    "chloro_to_nitro": 7,
+    "hydrazino_CH": 1,
+    "hydroperoxy_CH": 0,
+    "iodo_to_nitro": 3,
+    "isocyanate_CH": 1,
+    "methyl_to_H": 0,
+    "methyl_to_nitromethyl": 2,
+    "nitramine_to_amine": 0,
+    "nitramine_to_nitrosamine": 0,
+    "nitro_to_methyl_arom": 3,
+    "pyrazole_CH": 0,
+    "remove_azide_arom": 0,
+    "tetrazole_CH": 2,
+    "triazole_CH": 0,
+    "trinitromethyl": 0
   }
 }

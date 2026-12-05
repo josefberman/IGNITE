@@ -1,4 +1,4 @@
-"""Train one planner on a seeded 80% / 10% / 10% parent-grouped split.
+"""Train one planner on a seeded 80% / 10% / 10% parent-grouped, reagent-stratified split.
 
 Used by ``scripts/train_arch1_parallel.py``, ``train_arch2_cascade_fc.py``,
 and ``train_arch3_cascade.py``. ``--seed`` sets both the training RNG and the
@@ -52,7 +52,7 @@ def main(
     )
     ap.add_argument("--tower-layers", type=int, default=DEFAULT_MT_TOWER_LAYERS)
     ap.add_argument("--tower-hidden", type=int, default=DEFAULT_MT_TOWER_HIDDEN)
-    ap.add_argument("--seed", type=int, default=42, help="training RNG and parent-grouped split")
+    ap.add_argument("--seed", type=int, default=42, help="training RNG and reagent-stratified parent split")
     ap.add_argument("--cache-workers", type=int, default=8)
     ap.add_argument("--threads", type=int, default=0)
     args = ap.parse_args(argv)

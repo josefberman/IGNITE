@@ -28,7 +28,7 @@ Claims that are safe to carry into a paper are marked as measured. The family-he
 
 IGNITE designs a short reaction path from a known energetic molecule toward four user-specified properties: crystal density, detonation velocity, detonation pressure, and solid heat of formation. The search is a beam search. At each node a proposer names a reagent and a reaction site; RDKit applies that reagent's SMARTS; an XGBoost model estimates the four properties of the product; invalid and critically hazardous structures are rejected; survivors are ranked by property error and synthetic accessibility.
 
-Two proposers share one catalog of 90 reagents in 12 families. The rule-based proposer ranks reagents by the sign of their design effect and picks a site by a seeded shuffle. The learned proposer is a multitask message-passing network with a family head, a reagent head, and a site head, in three layouts (§6). Training uses recorded reactions only (§7). On 3,420 recorded evaluation rows, architecture 3 recovers the recorded reagent on 88.8% of rows, against 2.9% for the sign ranker. Given the recorded reagent, its site head recovers the recorded product on 91.2% of 3,416 rows, against 69.0% for the shuffle.
+Two proposers share one catalog of 73 reagents in 12 families. The rule-based proposer ranks reagents by the sign of their design effect and picks a site by a seeded shuffle. The learned proposer is a multitask message-passing network with a family head, a reagent head, and a site head, in three layouts (§6). Training uses recorded reactions only (§7), and the input target is one the recorded child is closer to than the parent (§8.1). On the parent-grouped test split of the earlier 90-reagent catalog, architecture 3 has the highest selection score, 2.0484, against 2.0461 and 2.0455 (§9.1). On the current 73-reagent test split, without the true family supplied, the architecture 3 trained on 5 Dec 2026 names the recorded reagent on 85.9% of 9,390 rows, against 1.8% for the sign ranker. Given the recorded reagent, its site head matches on 93.3% of 9,366 rows, against 71.5% for the shuffle (§9.2).
 
 The head ablations in §10 have not been run.
 
@@ -65,7 +65,7 @@ The system is a research tool for controlled settings. It does not claim a synth
 
 The difficulty is not generic molecular optimization. It comes from the way energetic performance, chemistry, and the available data interact.
 
-**The four targets move together, and often in opposite directions.** Adding a nitro group, an azide, a fluoro substituent, or a hydrocarbon side chain shifts density, oxygen balance, and heat of formation at once. A reagent that raises density can lower the heat of formation. The catalog therefore labels every reagent with a design direction in {−1, 0, +1}⁴, eighty-one possible sign patterns. Matching the sign of the gap is not the same as choosing the reaction: several reagents share one direction and make different bonds.
+**The four targets move together, and often in opposite directions.** Adding a nitro group, an azide, a fluoro substituent, or a hydrocarbon side chain shifts density, oxygen balance, and heat of formation at once. A reagent that raises density can lower the heat of formation. The catalog therefore labels every reagent with a design direction in {−1, 0, +1}⁴, eighty-one possible sign patterns. The current catalog keeps 66 of them (§5.1). Matching the sign of the gap is not the same as choosing the reaction: several reagents share one direction and make different bonds.
 
 **One edit rarely closes the gap.** The residual after a single reaction is still a four-dimensional vector. The search has to commit to a sequence, and an early reaction changes which later reactions are possible. Exhaustive enumeration of sequences is not available: each reagent can match many atoms, and each step multiplies the candidate set.
 
@@ -73,7 +73,7 @@ The difficulty is not generic molecular optimization. It comes from the way ener
 
 **Experimental coverage is thin.** Published crystal densities and detonation parameters exist for a small set of known energetics. Most products of a proposed edit have never been measured. IGNITE estimates them with XGBoost models trained on a tabulated set of about 16,000 molecules (`sample_start_molecules.csv`). Those estimates are the labels on every training pair and the scores inside the search. They are not calorimeter or detonation-test values. Out-of-domain products, including unusual cages and high-nitrogen rings, are where the estimator is weakest.
 
-**Reaction corpora are not energetic-materials corpora.** The recorded reactions used here are US patents and a small non-patent set (§7). They are dominated by pharmaceutical and process chemistry. An IGNITE reagent is counted only when its SMARTS reproduces a recorded product. Most patent reactions do not match. Nitro, nitramine, azide, tetrazole, and cage chemistry are a thin slice of those corpora, which is why the merged table has 64,505 matched reactions rather than the millions of raw patent rows.
+**Reaction corpora are not energetic-materials corpora.** The recorded reactions (§7) are US patents from 1976–2025, a 2023 reaction-SMILES release, the Chemical Reaction Database, journal reactions that carry a DOI, and a small non-patent Open Reaction Database subset. They are dominated by pharmaceutical and process chemistry. An IGNITE reagent is counted only when its SMARTS reproduces a recorded product. Most reactions do not match. Nitro, nitramine, azide, tetrazole, and cage chemistry are a thin slice of those corpora, which is why the merged table has 93,969 matched reactions and 64 hold rows, rather than the millions of raw rows.
 
 **Safety and accessibility constrain the same atoms that improve performance.** Nitration, azidation, and N-oxidation are ordinary energetic edits and are allowed. Peroxides and long nitrogen chains are hard rejects. Synthetic accessibility (SAScore) enters the ranking. A path that reaches the property target through an unacceptable structure is discarded. Motif checks are computational filters, not a laboratory hazard assessment.
 
@@ -128,7 +128,7 @@ The reagent is the next reaction. The site is the next molecule. Beam search the
 
 Module: `backend/app/services/beam_search.py`.
 
-Beam search is the outer algorithm because the decision is sequential and the objective is only known after the product is estimated. A single greedy step cannot revise an early reagent. A full tree of 90 reagents times their sites, to depth 10, is not enumerable. The beam keeps K partial paths, expands each by at most N valid children, and prunes back to K.
+Beam search is the outer algorithm because the decision is sequential and the objective is only known after the product is estimated. A single greedy step cannot revise an early reagent. A full tree of 73 reagents times their sites, to depth 10, is not enumerable. The beam keeps K partial paths, expands each by at most N valid children, and prunes back to K.
 
 ### 4.1 Controls
 
@@ -184,7 +184,7 @@ Modules: `backend/app/services/reaction_primitives.py`, `backend/app/services/re
 
 ### 5.1 Catalog
 
-There are **12 families** and **90 reagents**. Families: nitration, azidation, heterocycle, oxidation, amination, halogenation, dehydrogenation, arylation, reduction, alkylation, aromatization, identity.
+There are **12 families** and **73 reagents**. Families: nitration, azidation, heterocycle, oxidation, amination, halogenation, dehydrogenation, arylation, reduction, alkylation, aromatization, identity.
 
 Each reagent has:
 
@@ -192,7 +192,27 @@ Each reagent has:
 - three SMARTS spellings of the same transformation;
 - an effect word per property (`raise`, `lower`, `neutral`) equal to the sign of that component.
 
-The 90 reagents cover all 81 directions. Some directions have more than one reagent, because the reactions differ (aromatic nitration and aliphatic nitration share a sign pattern and are different chemistry). Seventy-eight reagents occur in the recorded USPTO pairs. The other twelve are kept so a direction with no patent hit still has a reagent. The zero direction is the reagent `hold` (a carbon atom unchanged). A separate identity primitive exists for the strategy-pool construction and is not in the proposer vocabulary.
+The 73 reagents cover 66 of the 81 directions. A reagent stays in the catalog only when it has at least 8 rows in `unified_pairs.csv`, so the stratified split in §8.3 can place it in train, validation, and test. Seventeen reagents were under that cutoff and were removed, with their 33 rows. The smallest remaining reagent has 11 rows. Heterocycle is one reagent, `nitrile_to_tetrazole`. The zero direction is `hold` (a carbon atom unchanged). A separate identity primitive exists for the strategy-pool construction and is not in the proposer vocabulary.
+
+Some of the 66 directions have more than one reagent, because the reactions differ. Aromatic nitration and aliphatic nitration share a sign pattern. Two removed reagents were not a direction loss: `dehydrogenate_CC` still has the direction of `azide_methyl` (7 rows), and `cyano_CH` still has the direction of `tetrazole_CH` (2 rows). The other fifteen were the only reagent for their direction. Order is (Δρ, ΔD, ΔP, ΔHf).
+
+| Δρ | ΔD | ΔP | ΔHf | Removed reagent | Rows |
+| --- | --- | --- | --- | --- | ---: |
+| −1 | −1 | −1 | −1 | `nitro_to_methyl_arom` | 3 |
+| −1 | −1 | −1 | +1 | `nitramine_to_nitrosamine` | 0 |
+| −1 | 0 | −1 | +1 | `methyl_to_H` | 0 |
+| −1 | +1 | +1 | −1 | `iodo_to_nitro` | 3 |
+| −1 | +1 | +1 | 0 | `chloro_to_nitro` | 7 |
+| 0 | 0 | −1 | −1 | `nitramine_to_amine` | 0 |
+| 0 | 0 | −1 | +1 | `azide_arom` | 7 |
+| 0 | 0 | 0 | −1 | `remove_azide_arom` | 0 |
+| 0 | 0 | 0 | +1 | `pyrazole_CH` | 0 |
+| 0 | 0 | +1 | +1 | `triazole_CH` | 0 |
+| 0 | +1 | −1 | 0 | `isocyanate_CH` | 1 |
+| 0 | +1 | +1 | 0 | `methyl_to_nitromethyl` | 2 |
+| +1 | 0 | −1 | +1 | `hydrazino_CH` | 1 |
+| +1 | 0 | 0 | +1 | `hydroperoxy_CH` | 0 |
+| +1 | +1 | 0 | +1 | `trinitromethyl` | 0 |
 
 The learned proposer predicts a family and then a reagent inside it. The rule-based proposer never reads the family. Both lists are the same reagent ids.
 
@@ -228,15 +248,15 @@ The encoder is residual bond message passing.
   - **reagent** — which reaction inside the class;
   - **site** — a logit per atom. At training time the loss is a softmax over the reagent's candidate sites, and every site that yields the labeled child is correct.
 
-The family head and the reagent head together name the next reaction. The site head, followed by execution of the SMARTS, names the candidate molecules. Online, a candidate is returned only when its predicted properties are closer to the target than the parent (§6.4).
+The family head and the reagent head together name the next reaction. The site head, followed by execution of the SMARTS, names the candidate molecules. Online, those candidates are returned even when the predicted MAPE is higher than the parent's, closest first (§6.4).
 
 ### 6.2 The three layouts
 
 | | Conditioning | Shared dense layers | Parameters | Checkpoint |
 | --- | --- | ---: | ---: | --- |
-| Architecture 1 | parallel | 2 | 302,162 | `output/arch1/planner.pt` |
-| Architecture 2 | cascade | 2 | 334,930 | `output/arch2/planner.pt` |
-| Architecture 3 | cascade | 0 | 301,394 | `output/arch3/planner.pt` |
+| Architecture 1 | parallel | 2 | 305,516 | `output/arch1/planner.pt` |
+| Architecture 2 | cascade | 2 | 338,284 | `output/arch2/planner.pt` |
+| Architecture 3 | cascade | 0 | 304,748 | `output/arch3/planner.pt` |
 
 **Parallel (architecture 1).** Each tower reads the shared vector and the gap. The reagent tower does not receive the family, and the site tower does not receive the reagent. An error in one head is not an input to the next.
 
@@ -246,20 +266,20 @@ A fourth layout, with a private message-passing stack on the site branch only, w
 
 ### 6.3 What was held fixed
 
-Hidden size 128, 3 shared message-passing layers, one-layer towers, dropout 0.15, the loss in §8, and the parent-grouped 80/10/10 split in §8.3. The comparison is of conditioning and of the shared dense layers, not of width or depth.
+Hidden size 128, 3 shared message-passing layers, one-layer towers, dropout 0.15, the loss in §8, and the unstratified parent-grouped 80/10/10 split reported in §9.1. The comparison is of conditioning and of the shared dense layers, not of width or depth.
 
 ### 6.4 Online use
 
 `ModificationMechanism.expand` in planner mode:
 
 1. Encode the parent and the signed normalized gap t − y.
-2. Take the top families (between 3 and 8, depending on width).
-3. For each family, take the top reagents masked to that family (between 2 and 5).
-4. Apply each reagent. The site head orders that reagent's products, highest mean site logit first.
-5. Predict each product's four properties. Keep a product only when its MAPE to the target is lower than the parent's. Return the lowest MAPE first, up to the beam width.
+2. Rank the applicable families, and the reagents inside each family.
+3. Take the next three reagents in that order, skipping reagents already tried on this parent. One call does not spend the rest of the list.
+4. For each of those reagents, keep the site head's top three products, highest mean site logit first.
+5. Predict each product's four properties. Keep the product whether or not its MAPE is higher than the parent's. Return the lowest MAPE first, up to the beam width.
 6. Tag accepted children `planner="learned"` and record the predicted family and reagent.
 
-The true family and the true reagent are not inputs at search time. The reagent is chosen from the family the model just predicted, and the site is chosen for the reagent the model just predicted. The gold labels in §8 are used only while a training pair is being scored.
+The true family and the true reagent are not inputs at search time. The reagent is one of the three the model ranked highest among those not yet tried, and the site is one of the three it ranked highest for that reagent. The gold labels in §8 are used only while a training pair is being scored.
 
 ---
 
@@ -276,22 +296,25 @@ Filters, applied the same way to every source:
 - the first hit per parent and reagent is kept;
 - duplicate (parent, child, reagent) rows collapse to one.
 
-`parent_*`, `child_*`, and `delta_*` are XGBoost predictions. The patents do not report the four properties. The file also stores a Bemis–Murcko scaffold label at 70/15/15, seed 42 (46,326 / 7,783 / 10,396 on the non-hold rows). The three architecture runs do not train on that label. They re-split by parent, 80/10/10, seed 42 (§8.3). Hold-out identity rows are added after the scaffold label: 64 parents, child equal to parent, all four deltas 0, reagent `hold`, site label a carbon atom. They are spread across the scaffold label 48 / 9 / 7, and the parent-grouped run counts them inside its own 80/10/10.
+`parent_*`, `child_*`, and `delta_*` are XGBoost predictions. The source reactions do not report the four properties. The original non-hold rows keep a Bemis–Murcko scaffold label at 70/15/15, seed 42 (46,304 / 7,779 / 10,394). Appended rows use the split already stored for that scaffold, or a new 70/15/15 draw with the same seed when the scaffold is new. The column on the full file is 67,554 train / 11,384 validation / 15,095 test. The three architecture runs do not train on that label. They re-split by parent, 80/10/10, seed 42. Hold-out identity rows are added after the scaffold label: 64 parents, child equal to parent, all four deltas 0, reagent `hold`, site label a carbon atom. They are spread across the scaffold label 48 / 9 / 7, and those architecture runs count them inside their own 80/10/10. The splitter in §8.3 now also stratifies by reagent; the runs in §9 predate that change and predate the three sources added below.
 
 | Source | Rows after dedup | License |
 | --- | ---: | --- |
-| USPTO grants, 1976–Sep 2016 (Lowe, figshare 10.6084/m9.figshare.5104873, file `1976_Sep2016_USPTOgrants_smiles.rsmi`) | 34,271 | CC0-1.0 |
-| USPTO applications, 2001–Sep 2016 (same figshare record) | 10,299 | CC0-1.0 |
-| van der Lingen reaction SMILES, figshare 22491730 (2023) | 19,871 | CC-BY-4.0 |
+| USPTO grants, 1976–Sep 2016 (Lowe, figshare 10.6084/m9.figshare.5104873, file `1976_Sep2016_USPTOgrants_smiles.rsmi`) | 34,258 | CC0-1.0 |
+| USPTO applications, 2001–Sep 2016 (same figshare record) | 10,294 | CC0-1.0 |
+| van der Lingen reaction SMILES, figshare 22491730 (2023) | 19,861 | CC-BY-4.0 |
 | Open Reaction Database, non-patent subset | 64 | CC-BY-SA-4.0 |
+| USPTO grants and applications, 2017–2025 (van der Lingen, Zenodo 10.5281/zenodo.23263003) | 24,491 | CC-BY-4.0 |
+| Chemical Reaction Database, 1.44M, pairs not already present (van der Lingen, Zenodo 10.5281/zenodo.18109268) | 4,196 | CC-BY-4.0 |
+| Journal reactions with a DOI, 2006–2026 (van der Lingen, Zenodo 10.5281/zenodo.22848999) | 805 | CC-BY-4.0 |
 | Hold identities | 64 | added so the zero-gap reagent `hold` has rows |
-| **Total** | **64,569** | |
+| **Total** | **94,033** | |
 
-Raw reaction counts before the IGNITE filter are much larger (about 1.81 million grant reactions, 1.94 million application reactions, 0.73 million van der Lingen lines, 0.18 million non-patent ORD reactions). The filter is why the table is small. ORD contributes almost nothing because high-throughput coupling screens do not match this catalog.
+Raw reaction counts before the IGNITE filter are much larger (about 1.81 million grant reactions, 1.94 million application reactions, 0.73 million van der Lingen lines, 0.18 million non-patent ORD reactions, 574,377 USPTO lines from 2017–2025, 1,446,478 Chemical Reaction Database lines, and 13,338 DOI lines). The filter is why the table is small. ORD contributes almost nothing because high-throughput coupling screens do not match this catalog. The 1.44 million-line file is mostly the same US patents, so only 4,196 of its pairs are in the table.
 
-Not used, and not a substitute: Pistachio, Reaxys, CAS, and the USPTO-50k / USPTO-MIT slices of the same grants.
+Not used, and not a substitute: Pistachio, Reaxys, CAS, the USPTO-50k / USPTO-MIT slices of the same grants, the WIPO extract on figshare 31332892, and CHORISO. Those last two have no license on the deposit.
 
-The table uses the current 12-family, 90-reagent catalog. The counts the architectures train and test on are the parent-grouped ones in §8.3: 51,656 / 6,457 / 6,456.
+The table uses the current 12-family, 73-reagent catalog. Seventeen reagents had fewer than 8 rows and were removed, which dropped 33 rows. Every remaining reagent has at least 11 rows. Architectures 1 and 2 were trained on the unstratified parent split of the earlier 64,569-row, 90-reagent file: 51,656 / 6,457 / 6,456. The architecture 3 checkpoint in `output/arch3` was trained on 5 Dec 2026 on the reagent-stratified split of the current file: 75,231 / 9,412 / 9,390 (§8.3).
 
 ### 7.1 Property models
 
@@ -342,14 +365,14 @@ Family is down-weighted because a correct reagent already implies a family. Earl
 
 Supplying the true family to the reagent score, and the true reagent to the site score, is the same conditioning the loss uses: the reagent loss is over the true family's reagents, and the site loss is a softmax over the true reagent's sites. It measures that head, not the chain.
 
-At inference those labels do not exist (§6.4). The reagent head is not given the true family, and the site head is not given the true reagent. Search uses the family the model just predicted, then the reagent predicted from that family, then the site predicted from that reagent. A correct site score in this table does not mean the search would have selected that reagent.
+At inference those labels do not exist (§6.4). The reagent head is not given the true family, and the site head is not given the true reagent. Search takes the next three reagents in the model's order, then the top three sites of each. A correct site score in this table does not mean the search would have selected that reagent.
 
 ### 8.3 Run
 
 | | |
 | --- | --- |
-| Data | `unified_pairs.csv`, recorded reactions, 12 families, 90 reagents |
-| Split | Parent-grouped, 80/10/10, seed 42: 51,656 train / 6,457 validation / 6,456 test. Every row of one parent stays in one split. The scaffold label stored in the CSV is not used. |
+| Data | `unified_pairs.csv`, recorded reactions, 12 families, 73 reagents |
+| Split | Parent-grouped and reagent-stratified, 80/10/10, seed 42: 75,231 train / 9,412 validation / 9,390 test. Every row of one parent stays in one split. Parents are assigned rarest reagent first, so each reagent's three counts are its share of the 94,033 rows. Every reagent has at least 11 rows, so each has a row in train, validation, and test. The scaffold label stored in the CSV is not used. |
 | Optimizer | AdamW, learning rate 2×10⁻⁴, weight decay 10⁻⁴ |
 | Batch size | 16 |
 | Epochs | 30, patience 7 |
@@ -361,31 +384,31 @@ At inference those labels do not exist (§6.4). The reagent head is not given th
 
 ### 9.1 The three architectures
 
-Held-out test from each run's model card (`output/arch1/model_card.json`, `output/arch2/model_card.json`, `output/arch3/model_card.json`). The split recorded there is parent-grouped, 80% train / 10% validation / 10% test, seed 42, on the 64,569 recorded pairs: 6,456 test pairs, of which 6,441 have a site label. The columns are the §8.2 scores. Higher is better. The epoch is the one early stopping kept.
+Held-out test of the three runs trained on 27 Nov 2026. Architectures 1 and 2 are still `output/arch1/model_card.json` and `output/arch2/model_card.json`. The architecture-3 column is that same run; `output/arch3/model_card.json` was replaced on 5 Dec 2026 by the 73-reagent training reported in §9.2, so these architecture-3 numbers are no longer in that file. Each run used the gap-reducing target in §8.1. The split is the unstratified parent-grouped split, 80% train / 10% validation / 10% test, seed 42, on the 64,569 recorded pairs: 6,456 test pairs, of which 6,441 have a site label. It is not the reagent-stratified split in §8.3, and it uses the 90-reagent catalog. The columns are the §8.2 scores. Higher is better. The epoch is the one early stopping kept.
 
 | | Epoch | Family top-1 | Reagent top-1, true family | Site top-1, true reagent | Score |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Architecture 1 | 18 | 0.921 | 0.908 | 0.912 | 2.0498 |
-| Architecture 2 | 29 | 0.918 | 0.899 | 0.915 | 2.0430 |
-| Architecture 3 | 20 | 0.920 | 0.906 | 0.913 | 2.0495 |
+| Architecture 1 | 26 | 0.916 | 0.903 | 0.914 | 2.0461 |
+| Architecture 2 | 26 | 0.917 | 0.903 | 0.913 | 2.0455 |
+| Architecture 3 | 22 | 0.916 | 0.906 | 0.914 | 2.0484 |
 
-Architecture 1 has the highest selection score. Architecture 3 is 0.0003 behind it. Architecture 2 is lower on family top-1 and on reagent top-1, and higher on site top-1. Architecture 3 is the checkpoint used for the rule-based comparison in §9.2.
+Architecture 3 has the highest selection score. Architecture 1 is 0.0023 behind it, and architecture 2 is 0.0029 behind it. Family top-1 is 0.916–0.917 on all three. The reagent gap is the one that moves the score: architecture 3 is 0.906 given the true family, and the other two are 0.903. Site top-1 is 0.914, 0.913, and 0.914. The rule-based comparison in §9.2 uses the later architecture-3 checkpoint, not this one, and it does not supply the true family.
 
 ### 9.2 Architecture 3 against the rule-based proposer
 
-Recorded evaluation rows. A row is kept when both methods return a decision. Figures: `docs/figures/reagent_confusion_planner.svg`, `docs/figures/reagent_confusion_rule_based.svg`, `docs/figures/site_confusion_planner.svg`, `docs/figures/site_confusion_rule_based.svg`.
+`output/arch3/planner.pt`, trained 5 Dec 2026. The split is the reagent-stratified parent split of the 94,033-row, 73-reagent file (§8.3): 9,390 test rows. Early stopping kept epoch 26. On that split the model card reports family top-1 0.927, reagent top-1 given the true family 0.918, site top-1 given the true reagent 0.932, and selection score 2.0823. The comparison below does not supply the true family. A row is kept when both methods return a decision. Figures: `docs/figures/reagent_confusion_planner.svg`, `docs/figures/reagent_confusion_rule_based.svg`, `docs/figures/site_confusion_planner.svg`, `docs/figures/site_confusion_rule_based.svg`.
 
 | Decision | Rows | Architecture 3 | Rule-based |
 | --- | ---: | ---: | ---: |
-| Reagent | 3,420 | 0.888 | 0.029 |
-| Site, given the recorded reagent | 3,416 | 0.912 | 0.690 |
-| Gap direction | 3,420 | 0.891 | 0.376 |
+| Reagent | 9,390 | 0.859 | 0.018 |
+| Site, given the recorded reagent | 9,366 | 0.933 | 0.715 |
+| Gap direction | 9,390 | 0.861 | 0.255 |
 
-**Reagent.** Architecture 3 takes its top family, then its top reagent inside that family, among reagents whose SMARTS matches the parent. The rule-based proposer takes the first gap-ranked reagent that matches the parent. The label is the reagent that produced the recorded child. The sign table has 81 directions and several reagents share one, so a ranker that sees only signs cannot identify which of those reagents was used. The learned head can, on this set, for 88.8% of rows.
+**Reagent.** Architecture 3 takes its top family, then its top reagent inside that family, among reagents whose SMARTS matches the parent. The true family is not supplied. The rule-based proposer takes the first gap-ranked reagent that matches the parent. The label is the reagent that produced the recorded child. The sign table has 66 directions, and several reagents share one, so a ranker that sees only signs cannot identify which of those reagents was used. The learned head names the recorded reagent on 85.9% of rows. The 0.918 reagent top-1 in the model card is higher because that score is given the true family.
 
-**Site.** Both methods are given the recorded reagent, so the comparison is the site decision alone. A site is one distinct product; symmetric atoms that give the same product count as one site, numbered within that parent by the lowest reacting-atom index. Architecture 3 picks the candidate with the highest mean site-head score. The rule-based proposer picks the first product of a seeded shuffle. The head matches the recorded product on 91.2% of rows. The shuffle matches on 69.0%, which is what a shuffle does when many reagents have only one or two products.
+**Site.** Both methods are given the recorded reagent, so the comparison is the site decision alone. A site is one distinct product; symmetric atoms that give the same product count as one site, numbered within that parent by the lowest reacting-atom index. Architecture 3 picks the candidate with the highest mean site-head score. The rule-based proposer picks the first product of a seeded shuffle. The head matches the recorded product on 93.3% of rows. The shuffle matches on 71.5%, which is what a shuffle does when many reagents have only one or two products. Twenty-four test rows had no candidate whose product was the recorded child and are absent from this count.
 
-**Gap direction.** Same reagent choices as the reagent row. A choice is correct when its design signs (Δρ, ΔD, ΔP, ΔHf) equal the recorded reagent's design signs. The reagent id may differ. Architecture 3 matches the direction on 89.1% of rows, only 0.3 points above its exact-reagent accuracy, so when it names the right direction it almost always names the recorded reagent. The rule-based ranker matches the direction on 37.6% of rows. That is the task it is built for, and it is much higher than its 2.9% exact-reagent accuracy: it often points the same way as the recorded reaction and still names a different reagent.
+**Gap direction.** Same reagent choices as the reagent row. A choice is correct when its design signs (Δρ, ΔD, ΔP, ΔHf) equal the recorded reagent's design signs. The reagent id may differ. Architecture 3 matches the direction on 86.1% of rows, 0.2 points above its exact-reagent accuracy, so when it names the right direction it almost always names the recorded reagent. The rule-based ranker matches the direction on 25.5% of rows. That is the task it is built for, and it is much higher than its 1.8% exact-reagent accuracy: it often points the same way as the recorded reaction and still names a different reagent.
 
 This is a next-reaction and next-product comparison. It is not a claim about the beam-search score in §9.3.
 
@@ -404,7 +427,8 @@ On this suite the two modes finish at the same mean ranking score. The rule-base
 
 Can claim, with the dataset named:
 
-- On the recorded rows behind the confusion figures, architecture 3 names the reagent on 88.8% of rows and the gap direction on 89.1%, against 2.9% and 37.6% for the sign ranker. Given the recorded reagent, its site head matches on 91.2%, against 69.0% for the shuffle.
+- On the unstratified parent-grouped test split of the earlier 64,569-row, 90-reagent file (§9.1), after training with the gap-reducing target, architecture 3 scores 2.0484, architecture 1 scores 2.0461, and architecture 2 scores 2.0455. Those heads are graded with the true family and the true reagent supplied. These scores are not measurements on the 94,033-row, 73-reagent file in §7.
+- On the reagent-stratified test split of the 94,033-row, 73-reagent file, the 5 Dec 2026 architecture 3 names the reagent on 85.9% of 9,390 rows and the gap direction on 86.1%, against 1.8% and 25.5% for the sign ranker. The true family is not supplied. Given the recorded reagent, its site head matches on 93.3% of 9,366 rows, against 71.5% for the shuffle.
 
 Cannot claim yet:
 
@@ -437,13 +461,13 @@ Report, on the same test split: reagent top-1, all-three accuracy (site still re
 
 ### 10.2 Site head
 
-The site head is the step from "which reaction" to "which molecule." The offline comparison in §9.2 shows 0.912 against 0.690 for a shuffle when both methods are handed the recorded reagent. Search still uses that head to name a reagent's candidate products, then keeps the candidate whose predicted properties are closest to the target (§6.4). A lesion has to say whether that site choice is what improves the beam.
+The site head is the step from "which reaction" to "which molecule." The offline comparison in §9.2 shows 0.933 against 0.715 for a shuffle when both methods are handed the recorded reagent. Search uses that head to name each reagent's top three products and returns them lowest predicted MAPE first, including products farther from the target than the parent (§6.4). A lesion has to say whether that site choice is what improves the beam.
 
 Three runs. The reagent tower is architecture 3 in every case. The site policy changes.
 
 | Run | Site head | How the product is chosen |
 | --- | --- | --- |
-| B0, reference | trained, cascade from the reagent hidden | site head names the products; the one with the lowest MAPE to the target is kept (§6.4) |
+| B0, reference | trained, cascade from the reagent hidden | site head names the top three products of each of the top three reagents; they are kept even if farther from the target than the parent, lowest MAPE first (§6.4) |
 | B1, lesion | not trained; its loss weight is 0 | seeded shuffle of the chosen reagent's products, as in §5.2 |
 | B2, estimator site | not trained | rank the chosen reagent's products by alignment of the XGBoost delta with the gap, with no site head |
 
@@ -459,8 +483,8 @@ Report site top-1 given the gold reagent, site top-1 given the model's own reage
 
 | Study | Status |
 | --- | --- |
-| Architecture comparison on the recorded test split, §9.1 | defined, scores not yet in this document |
-| Reagent and site comparison with the rule-based proposer, §9.2 | measured, recorded evaluation rows |
+| Architecture comparison on the recorded test split, §9.1 | measured, gap-reducing target, 27 Nov 2026 |
+| Reagent and site comparison with the rule-based proposer, §9.2 | measured, architecture 3 of 5 Dec 2026, reagent-stratified test split |
 | Search trajectories, §9.3 | measured, checkpoint not recorded in the figure |
 | Family-head lesion A1, A2 | not run |
 | Site-head lesion B1, B2 | not run |
@@ -547,9 +571,9 @@ Out-of-range targets return HTTP 422.
 ## 13. Limitations and dual-use
 
 1. **Estimator error.** The four properties of proposed molecules are XGBoost predictions except where a seed or an exact literature hit exists. The training pairs use those same predictions as deltas.
-2. **Recorded reactions only.** Training pairs are published reactions that an IGNITE SMARTS reproduces. The four property deltas on those rows are still XGBoost predictions. The patents do not report them.
+2. **Recorded reactions only.** Training pairs are published reactions that an IGNITE SMARTS reproduces. The four property deltas on those rows are still XGBoost predictions. The source reactions do not report them.
 3. **Search versus next-reaction.** Reagent accuracy and beam score did not move together on the 50-target suite, and that suite's checkpoint is not identified in the figure.
-4. **Corpus bias.** Matched patent reactions are whatever the SMARTS happened to reproduce. Energetic-specific reactions are a small fraction of USPTO.
+4. **Corpus bias.** Matched reactions are whatever the SMARTS happened to reproduce in USPTO, the 2023 reaction-SMILES release, the Chemical Reaction Database, the DOI journal file, and the non-patent ORD subset. Energetic-specific reactions are a small fraction of those corpora.
 5. **Novelty.** An incomplete provider search is not evidence of novelty.
 6. **Safety.** Motif lists and SAScore are not a hazard assessment and not a permit to synthesize.
 7. **Dual-use.** The software proposes modifications to energetic molecules. It is a research instrument for controlled use. It is not a production recipe generator.
@@ -563,7 +587,7 @@ Out-of-range targets return HTTP 422.
 | --- | --- |
 | MAPE | Mean absolute percentage error against the four targets |
 | Gap | Target minus the parent's estimated properties, or child minus parent in a training pair |
-| Direction | The sign pattern of a reagent's design effect, in {−1, 0, +1}⁴ |
+| Direction | The sign pattern of a reagent's design effect, in {−1, 0, +1}⁴. Eighty-one patterns exist; the catalog contains 66 |
 | Family | One of 12 reaction classes. Predicted by the learned proposer only |
 | Reagent | One catalogued transformation, with three SMARTS spellings |
 | Site | One distinct product of a reagent on a parent |
@@ -590,7 +614,7 @@ Out-of-range targets return HTTP 422.
 | Planner model | `ml/models/architectures.py` |
 | Training | `ml/training/train_multitask.py`, `ml/training/cv_train.py` |
 | Architecture scripts | `scripts/train_arch1_parallel.py`, `scripts/train_arch2_cascade_fc.py`, `scripts/train_arch3_cascade.py` |
-| Recorded pairs | `ml/data_gen/uspto_pairs.py`, `data/processed/unified_pairs.csv` |
+| Recorded pairs | `ml/data_gen/uspto_pairs.py`, `ml/data_gen/ingest_open_reactions.py`, `data/processed/unified_pairs.csv` |
 | Architecture-3 confusion figures | `docs/figures/reagent_confusion_*.svg`, `docs/figures/site_confusion_*.svg` |
 | Search-trajectory figures | `docs/figures/benchmark_s50_d20_w5_k3/` |
 | Seeds | `data/seeds/energetic_seed_library.csv` |

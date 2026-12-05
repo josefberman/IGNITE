@@ -708,8 +708,8 @@ if __name__ == "__main__":
     ap.add_argument("--loss-site-weight", type=float, default=1.0)
     ap.add_argument(
         "--split", choices=("csv", "random_parent", "random_pair"), default=None,
-        help="csv: the CSV's scaffold split. random_parent: seeded random split by pair fraction, "
-        "each parent molecule in one split. random_pair: seeded random split of pairs. "
+        help="csv: the CSV's scaffold split. random_parent: seeded split by pair fraction, "
+        "each parent in one split, stratified by reagent. random_pair: seeded random split of pairs. "
         "Default csv (legacy), random_parent (multitask)",
     )
     ap.add_argument("--split-fractions", type=_fractions, default=(0.7, 0.1, 0.2))

@@ -31,6 +31,70 @@ SPLIT_CODES = {"train": 0, "val": 1, "test": 2}
 CACHE_VERSION = 2
 
 
+def _largest_remainder(n: int, fractions) -> np.ndarray:
+    """Integer quotas that sum to ``n`` and follow ``fractions``."""
+    raw = np.asarray(fractions, dtype=np.float64) * int(n)
+    out = np.floor(raw).astype(np.int64)
+    left = int(n - out.sum())
+    if left:
+        order = np.argsort(-(raw - out), kind="stable")
+        out[order[:left]] += 1
+    return out
+
+
+def stratified_group_split(
+    groups: np.ndarray, labels: np.ndarray, fractions=(0.7, 0.1, 0.2), seed: int = 42
+) -> np.ndarray:
+    """Split codes for rows. Each group stays in one split, and each label's counts follow ``fractions``.
+
+    Groups are ordered by their rarest label, with ``seed`` breaking ties, and
+    placed in the split that is furthest under that label's quota. Row quotas
+    break remaining ties. A label with one row goes to the largest fraction.
+    """
+    if abs(sum(fractions) - 1.0) > 1e-6:
+        raise ValueError(f"split fractions must sum to 1, got {fractions}")
+    groups = np.asarray(groups)
+    labels = np.asarray(labels)
+    if len(groups) != len(labels):
+        raise ValueError(f"groups and labels differ in length: {len(groups)} vs {len(labels)}")
+    n = len(groups)
+    if n == 0:
+        return np.zeros(0, dtype=np.int8)
+    n_splits = len(fractions)
+    uniq, inv, counts = np.unique(groups, return_inverse=True, return_counts=True)
+    n_g = len(uniq)
+    _, lab_inv = np.unique(labels, return_inverse=True)
+    n_lab = int(lab_inv.max()) + 1 if len(lab_inv) else 0
+    gl = np.zeros((n_g, n_lab), dtype=np.int32)
+    np.add.at(gl, (inv, lab_inv), 1)
+    label_tot = gl.sum(axis=0).astype(np.int64)
+    quota = np.vstack([_largest_remainder(int(label_tot[j]), fractions) for j in range(n_lab)])
+    row_quota = _largest_remainder(n, fractions)
+    present = gl > 0
+    rarity = np.where(present, label_tot, np.iinfo(np.int64).max)
+    rarest = np.argmin(rarity, axis=1)
+    perm = np.random.default_rng(seed).permutation(n_g)
+    order = perm[np.argsort(label_tot[rarest][perm], kind="stable")]
+    assigned_lab = np.zeros((n_lab, n_splits), dtype=np.int64)
+    assigned_rows = np.zeros(n_splits, dtype=np.int64)
+    group_split = np.empty(n_g, dtype=np.int8)
+    for g in order:
+        r = int(rarest[g])
+        desire = quota[r] - assigned_lab[r]
+        cap = row_quota - assigned_rows
+        best = 0
+        best_key = (int(desire[0]), int(cap[0]), 0)
+        for s in range(1, n_splits):
+            key = (int(desire[s]), int(cap[s]), -s)
+            if key > best_key:
+                best_key = key
+                best = s
+        group_split[g] = best
+        assigned_lab[:, best] += gl[g]
+        assigned_rows[best] += int(counts[g])
+    return group_split[inv]
+
+
 def random_group_split(groups: np.ndarray, fractions=(0.7, 0.1, 0.2), seed: int = 42) -> np.ndarray:
     """Split codes (0 train, 1 val, 2 test) for rows, keeping each group in one split.
 
@@ -84,13 +148,38 @@ def holdout_and_kfold(
     return test_mask, fold_id
 
 
+def reagent_index(df: pd.DataFrame) -> np.ndarray:
+    """Planner-vocabulary index of each row's reagent. Unknown reagents use index 0."""
+    from backend.app.services.reaction_primitives import list_planner_vocab, planner_labels
+
+    _, reagent_rows = list_planner_vocab()
+    reag_to_idx = {r["reagent_id"]: i for i, r in enumerate(reagent_rows)}
+    raw = df["reagent_id"].where(df["reagent_id"].notna(), None)
+    raw = [None if v is None else str(v) for v in raw]
+    families = df["reaction_family"].astype(str).tolist()
+    out = np.zeros(len(df), dtype=np.int16)
+    cache: dict = {}
+    for i, (fam, reag) in enumerate(zip(families, raw)):
+        key = (fam, reag)
+        if key not in cache:
+            specific = planner_labels(fam, reag)[1]
+            cache[key] = reag_to_idx.get(specific, 0)
+        out[i] = cache[key]
+    return out
+
+
 def assign_split(df: pd.DataFrame, mode: str, fractions=(0.7, 0.1, 0.2), seed: int = 42) -> np.ndarray:
-    """Split codes per row. ``csv`` keeps the CSV's ``split`` column (scaffold split)."""
+    """Split codes per row. ``csv`` keeps the CSV's ``split`` column (scaffold split).
+
+    ``random_parent`` keeps every row of a parent in one split and stratifies
+    those parents by reagent, so each reagent's counts follow ``fractions``.
+    """
     if mode == "csv":
         return df["split"].map(SPLIT_CODES).fillna(2).to_numpy(dtype=np.int8)
     if mode == "random_parent":
         groups = pd.factorize(df["parent_smiles"].astype(str))[0]
-    elif mode == "random_pair":
+        return stratified_group_split(groups, reagent_index(df), fractions, seed)
+    if mode == "random_pair":
         groups = np.arange(len(df))
     else:
         raise ValueError(f"unknown split mode {mode!r}")
@@ -188,13 +277,13 @@ def build_pair_cache(data_csv: Path, cache_path: Path, workers: int = 8) -> Path
     rf = df["reaction_family"].astype(str).tolist()
     lab_cache: dict = {}
     fam_idx = np.zeros(len(df), dtype=np.int16)
-    reag_idx = np.zeros(len(df), dtype=np.int16)
+    reag_idx = reagent_index(df)
     for i, (f, r) in enumerate(zip(rf, raw_reag)):
         key = (f, r)
         if key not in lab_cache:
-            group, specific = planner_labels(f, r)
-            lab_cache[key] = (fam_to_idx.get(group, 0), reag_to_idx.get(specific, 0))
-        fam_idx[i], reag_idx[i] = lab_cache[key]
+            group, _specific = planner_labels(f, r)
+            lab_cache[key] = fam_to_idx.get(group, 0)
+        fam_idx[i] = lab_cache[key]
     gap = _planner_gap(df)
     from backend.app.domain.models import PROPERTY_KEYS
 
@@ -343,8 +432,12 @@ class PairCache:
             return self.csv_split
         n_rows = int(self.n_rows)
         if mode == "random_parent":
-            groups = self.row_parent_code
-        elif mode == "random_pair":
+            labels = np.full(n_rows, -1, dtype=np.int64)
+            labels[self.pair_row] = self.pair_reag
+            return stratified_group_split(
+                self.row_parent_code, labels, fractions, seed
+            )[self.pair_row]
+        if mode == "random_pair":
             groups = np.arange(n_rows)
         else:
             raise ValueError(f"unknown split mode {mode!r}")

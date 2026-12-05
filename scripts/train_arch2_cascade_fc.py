@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Architecture 2: 3 MP layers, 2 shared FC, cascade family → reagent → site.
 
-Seeded 80% train / 10% val / 10% test split (parent-grouped, ``--seed`` default 42).
+Seeded 80% train / 10% val / 10% test split (parent-grouped, reagent-stratified, ``--seed`` default 42).
 Writes ``output/arch2/planner.pt``.
 """
 

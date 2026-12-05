@@ -519,28 +519,44 @@ class ModificationMechanism:
                 )
             if mol is None:
                 return products[:n]
-            k_fam = max(3, min(8, n * 2))
+            # One call keeps the next three reagents and, for each, its three
+            # best sites. Taking only the top reagent and its top site ends the
+            # best path once that edit stops improving, and spending every
+            # shortlisted reagent in the same call leaves the parent nothing
+            # else to try.
+            n_fam = max(1, len(self.learned.family_names))
+            n_reag = max(1, len(self.learned.reagent_names))
             families, _sites, reag_by_fam = self.learned.plan(
                 parent_smiles,
                 gap_vec,
-                k_families=k_fam,
-                k_reagents=max(2, min(5, n + 1)),
+                k_families=n_fam,
+                k_reagents=min(n_reag, max(3, len(tried) + 3)),
             )
             # The three heads propose the reactions. With a property model,
-            # return the products whose predicted properties are closer to the
-            # target than the parent, closest first. Without one, keep the
-            # heads' own order.
+            # order products by predicted MAPE, closest first, and keep a
+            # product even when that MAPE is higher than the parent's. Without
+            # one, keep the heads' own order. A reagent with no product does
+            # not use a slot.
             z_enc, atom_emb = self.learned.encode(parent_smiles, gap_vec)
             proposals: List[Tuple[str, str, str, str]] = []
+            n_chosen = 0
             for group in families:
                 for reaction_id in reag_by_fam.get(group, []):
                     if reaction_id in tried:
                         continue
                     tried.add(reaction_id)
-                    for smi, smarts in self.learned.rank_reagent_sites(
+                    ranked_sites = self.learned.rank_reagent_sites(
                         parent_smiles, mol, gap_vec, reaction_id, z=z_enc, atom_emb=atom_emb
-                    ):
+                    )
+                    if not ranked_sites:
+                        continue
+                    for smi, smarts in ranked_sites[:3]:
                         proposals.append((smi, group, reaction_id, smarts))
+                    n_chosen += 1
+                    if n_chosen >= 3:
+                        break
+                if n_chosen >= 3:
+                    break
             if self.property_predictor is None:
                 for smi, group, reaction_id, smarts in proposals:
                     if self._accept(
@@ -556,7 +572,6 @@ class ModificationMechanism:
                     ):
                         break
                 return products[:n]
-            parent_mape = calculate_mape(parent_props, targets)
             ranked: List[Tuple[float, str, str, str, str]] = []
             proposed: set[str] = set()
             for smi, group, reaction_id, smarts in proposals:
@@ -566,7 +581,7 @@ class ModificationMechanism:
                 if vr.canonical_smiles in proposed:
                     continue
                 child_mape = self._predicted_mape(vr.canonical_smiles, targets)
-                if child_mape is None or not child_mape < parent_mape:
+                if child_mape is None:
                     continue
                 proposed.add(vr.canonical_smiles)
                 ranked.append((child_mape, vr.canonical_smiles, group, reaction_id, smarts))

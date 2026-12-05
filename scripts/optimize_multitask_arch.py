@@ -2,7 +2,7 @@
 """Validation search over the multitask planner's fork point, depth, widths, and loss weights.
 
 Every trial trains ``train_planner --arch multitask`` on the same seeded
-random parent-grouped split (70% train / 10% val / 20% test), on a fixed
+random parent-grouped, reagent-stratified split (70% train / 10% val / 20% test), on a fixed
 subsample of the train split (``--max-train``) and is scored on the whole
 validation split. The test split is never touched here.
 

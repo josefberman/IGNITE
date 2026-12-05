@@ -32,7 +32,11 @@ RULE_SEED = 0
 
 
 def plot_confusion(true_idx, pred_idx, labels: list[str], out_dir: Path, stem: str, title: str) -> None:
-    """Rows are the true site, columns the selected site. Color is the row fraction."""
+    """Rows are the true site, columns the selected site. Color is the row fraction.
+
+    A site with no true label is not a row. It stays as a column only when some
+    row was assigned to it.
+    """
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -42,34 +46,40 @@ def plot_confusion(true_idx, pred_idx, labels: list[str], out_dir: Path, stem: s
     counts = np.zeros((n_classes, n_classes), dtype=float)
     for truth, pred in zip(true_idx, pred_idx):
         counts[int(truth), int(pred)] += 1
-    row_sum = counts.sum(axis=1, keepdims=True)
+    row_sum = counts.sum(axis=1)
+    true_rows = row_sum > 0
+    selected_cols = (counts.sum(axis=0) > 0) | true_rows
+    counts = counts[np.ix_(true_rows, selected_cols)]
+    row_sum = row_sum[true_rows, None]
     fraction = np.divide(counts, row_sum, out=np.zeros_like(counts), where=row_sum > 0)
+    row_labels = [labels[i] for i, keep in enumerate(true_rows) if keep]
+    col_labels = [labels[i] for i, keep in enumerate(selected_cols) if keep]
+    n_rows, n_cols = counts.shape
 
-    side = max(6.0, n_classes * 0.36)
+    side = max(6.0, max(n_rows, n_cols) * 0.36)
     out_dir.mkdir(parents=True, exist_ok=True)
     fig, ax = plt.subplots(figsize=(side + 1.6, side))
     image = ax.imshow(fraction, vmin=0, vmax=1, cmap="Blues", origin="upper", aspect="equal")
     fig.colorbar(image, ax=ax, fraction=0.046, pad=0.04, label="Fraction of true site")
-    ax.set_xticks(range(n_classes))
-    ax.set_yticks(range(n_classes))
-    ax.set_xticklabels(labels, rotation=90, ha="center", fontsize=8)
-    ax.set_yticklabels(labels, fontsize=8)
+    ax.set_xticks(range(n_cols))
+    ax.set_yticks(range(n_rows))
+    ax.set_xticklabels(col_labels, rotation=90, ha="center", fontsize=8)
+    ax.set_yticklabels(row_labels, fontsize=8)
     ax.tick_params(axis="both", length=2, pad=1)
     ax.set_xlabel("Selected site")
     ax.set_ylabel("True site")
     ax.set_title(title)
     fig.tight_layout()
-    for ext, kw in (("svg", {}), ("png", {"dpi": 200})):
-        fig.savefig(out_dir / f"{stem}.{ext}", **kw)
+    fig.savefig(out_dir / f"{stem}.svg")
     plt.close(fig)
     with (out_dir / f"{stem}.csv").open("w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["true_site", "selected_site", "count", "row_fraction"])
-        for i in range(n_classes):
-            for j in range(n_classes):
+        for i, true_name in enumerate(row_labels):
+            for j, selected_name in enumerate(col_labels):
                 if counts[i, j] == 0:
                     continue
-                w.writerow([labels[i], labels[j], int(counts[i, j]), f"{fraction[i, j]:.6g}"])
+                w.writerow([true_name, selected_name, int(counts[i, j]), f"{fraction[i, j]:.6g}"])
 
 
 def rule_choice(cands) -> str | None:
@@ -128,6 +138,10 @@ def main(argv=None) -> int:
     ap.add_argument("--data", type=Path, default=ROOT / "data" / "processed" / "modification_pairs.csv")
     ap.add_argument("--checkpoint-dir", type=Path, default=ROOT / "ml" / "checkpoints")
     ap.add_argument("--split", default="test")
+    ap.add_argument("--split-mode", choices=("csv", "random_parent"), default="csv",
+                    help="csv uses the scaffold column. random_parent is the reagent-stratified parent split.")
+    ap.add_argument("--split-fractions", default="0.8,0.1,0.1")
+    ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--out-dir", type=Path, default=ROOT / "docs" / "figures")
     args = ap.parse_args(argv)
@@ -158,9 +172,16 @@ def main(argv=None) -> int:
         for p in list_primitives()
         if p["family_id"] != "identity"
     }
-    usecols = ["split", "parent_smiles", "child_smiles", "reagent_id", "site_atom_indices"]
+    usecols = ["split", "parent_smiles", "child_smiles", "reagent_id", "reaction_family", "site_atom_indices"]
     usecols += [f"parent_{k}" for k in PROP_COLS] + [f"child_{k}" for k in PROP_COLS]
     df = pd.read_csv(args.data, usecols=usecols)
+    if args.split_mode != "csv":
+        from ml.training.pair_cache import assign_split
+
+        fractions = tuple(float(part) for part in args.split_fractions.split(","))
+        names = pd.Series(["train", "val", "test"])
+        df = df.copy()
+        df["split"] = names.iloc[assign_split(df, args.split_mode, fractions, args.seed)].to_numpy()
     df = df[df["split"] == args.split]
     if args.limit:
         df = df.head(args.limit)
@@ -262,7 +283,7 @@ def main(argv=None) -> int:
         f"planner_site={planner_hit:.3f} rule_site={rule_hit:.3f}"
     )
     for name in ("site_confusion_planner", "site_confusion_rule_based"):
-        print(f"wrote {args.out_dir / (name + '.png')}")
+        print(f"wrote {args.out_dir / (name + '.svg')}")
     return 0
 
 

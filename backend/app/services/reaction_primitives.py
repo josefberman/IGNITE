@@ -41,9 +41,7 @@ from rdkit.Chem import AllChem
 
 from backend.app.services.chemistry import sanitize_reaction_product
 
-
 logger = logging.getLogger(__name__)
-
 
 # =============================================================================
 # Primitive library. Each entry is:
@@ -111,39 +109,6 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      (+1, +1, +1, +1),
      "Amine N–H → nitramine N–NO2 (RDX/HMX family)."),
 
-    # --- Nitrogen-rich heterocycles -----------------------------------------
-    ("azide_arom",
-     [
-         ("[cH:1]>>[c:1]N=[N+]=[N-]", _KLAPOTKE),
-         ("[c;H1:1]>>[c:1]N=[N+]=[N-]", _BRASE),
-         ("[cH1:1]>>[c:1]N=[N+]=[N-]", _KATRITZKY),
-     ],
-     (0, 0, -1, +1),
-     "Aromatic C–H → C–N3; nitrogen-rich, high Hf."),
-    ("azide_methyl",
-     [
-         ("[CH3:1][c:2]>>[CH2:1]([c:2])N=[N+]=[N-]", _GAO),
-         ("[CH3:1][c:2]>>[CH2:1]([c:2])N=[N+]=[N-]", _BRASE),
-         ("[CH3:1][c:2]>>[CH2:1]([c:2])N=[N+]=[N-]", _KATRITZKY),
-     ],
-     (0, +1, -1, +1),
-     "Ar–CH3 → Ar–CH2–N3 (azidomethyl)."),
-    ("tetrazole_CH",
-     [
-         ("[cH:1]>>[c:1]c1nnn[nH]1", _GAO),
-         ("[c;H1:1]>>[c:1]c1nnn[nH]1", _KLAPOTKE),
-         ("[cH1:1]>>[c:1]c1nnn[nH]1", _AGRAWAL),
-     ],
-     (+1, 0, +1, +1),
-     "Aromatic C–H → C–(1H-tetrazol-5-yl); N-rich, high Hf and density."),
-    ("triazole_CH",
-     [
-         ("[cH:1]>>[c:1]c1cn[nH]n1", _GAO),
-         ("[c;H1:1]>>[c:1]c1cn[nH]n1", _KLAPOTKE),
-         ("[cH1:1]>>[c:1]c1cn[nH]n1", _AGRAWAL),
-     ],
-     (0, 0, +1, +1),
-     "Aromatic C–H → C–(1,2,4-triazolyl)."),
     ("n_oxide",
      [
          ("[nX2:1]>>[n+:1][O-]", _PAGORIA),
@@ -162,14 +127,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      ],
      (+1, 0, +1, +1),
      "Aromatic C–H → C–CN."),
-    ("hydrazino_CH",
-     [
-         ("[cH:1]>>[c:1]NN", _COBURN),
-         ("[c;H1:1]>>[c:1]NN", _GAO),
-         ("[cH1:1]>>[c:1]NN", _KLAPOTKE),
-     ],
-     (+1, 0, -1, +1),
-     "Aromatic C–H → C–NHNH2 (hydrazino)."),
+    
     ("amino_CH",
      [
          ("[cH:1]>>[c:1]N", _AGRAWAL),
@@ -256,14 +214,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      "Aromatic C–H → C–COOCH3."),
 
     # --- Carbon skeleton changes --------------------------------------------
-    ("methyl_to_nitromethyl",
-     [
-         ("[c:1][CH3]>>[c:1][CH2][N+](=O)[O-]", _KOROLEV),
-         ("[c:1][CH3:2]>>[c:1][CH2:2][N+](=O)[O-]", _KLAPOTKE),
-         ("[c:1][CH3]>>[c:1][CH2][N+](=O)[O-]", _AGRAWAL),
-     ],
-     (0, +1, +1, 0),
-     "Ar–CH3 → Ar–CH2–NO2."),
+    
     ("dehydrogenate_CC",
      [
          ("[CX4;!H0:1][CX4;!H0:2]>>[C:1]=[C:2]", _CHAVEZ),
@@ -324,39 +275,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      ],
      (-1, 0, 0, 0),
      "Remove aromatic Br."),
-    ("remove_azide_arom",
-     [
-         ("[c:1]N=[N+]=[N-]>>[c:1][H]", _GROUP_ADD),
-         ("[c:1]N=[N+]=[N-]>>[cH:1]", _BRASE),
-         ("[c:1]N=[N+]=[N-]>>[cH1:1]", _KATRITZKY),
-     ],
-     (0, 0, 0, -1),
-     "Remove aromatic azide."),
-    ("nitro_to_methyl_arom",
-     [
-         ("[c:1][N+](=O)[O-]>>[c:1]C", _GROUP_ADD),
-         ("[c:1][N+](=O)[O-]>>[c:1]C", _KLAPOTKE),
-         ("[c:1][N+](=O)[O-]>>[c:1]C", _AGRAWAL),
-     ],
-     (-1, -1, -1, -1),
-     "Ar–NO2 → Ar–CH3 (downgrade to alkyl)."),
-    ("nitramine_to_amine",
-     [
-         ("[N:1]([N+](=O)[O-])>>[N:1][H]", _GROUP_ADD),
-         ("[N:1]([N+](=O)[O-])>>[N:1][H]", _KLAPOTKE),
-         ("[N:1]([N+](=O)[O-])>>[N:1][H]", _AGRAWAL),
-     ],
-     (0, 0, -1, -1),
-     "Nitramine N–NO2 → amine N–H."),
-    ("methyl_to_H",
-     [
-         ("[cX3:1][CH3]>>[cX3:1][H]", _GROUP_ADD),
-         ("[cX3:1][CH3]>>[cX3:1][H]", _KLAPOTKE),
-         ("[cX3:1][CH3]>>[cX3:1][H]", _POLITZER),
-     ],
-     (-1, 0, -1, +1),
-     "Ar–CH3 → Ar–H."),
-
+    
     # --- Nitration: oxygen-rich and nitroso reagents -------------------------
     ("nitrate_ester_OH",
      [
@@ -366,14 +285,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      ],
      (+1, +1, 0, 0),
      "Alcohol O–H → nitrate ester O–NO2."),
-    ("trinitromethyl",
-     [
-         ("[CH3:1]>>[C:1]([N+](=O)[O-])([N+](=O)[O-])[N+](=O)[O-]", _KLAPOTKE),
-         ("[CX4;H3:1]>>[C:1]([N+](=O)[O-])([N+](=O)[O-])[N+](=O)[O-]", _AGRAWAL),
-         ("[c:2][CH3:1]>>[c:2][C:1]([N+](=O)[O-])([N+](=O)[O-])[N+](=O)[O-]", _KJ),
-     ],
-     (+1, +1, 0, +1),
-     "Methyl → trinitromethyl C(NO2)3."),
+    
     ("nitroso_arom",
      [
          ("[cH:1]>>[c:1]N=O", _GROUP_ADD),
@@ -384,14 +296,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      "Aromatic C–H → C–NO (nitroso; less oxygen than nitro)."),
 
     # --- Oxidation: peroxide, epoxide, aldehyde ------------------------------
-    ("hydroperoxy_CH",
-     [
-         ("[cH:1]>>[c:1]OO", _GROUP_ADD),
-         ("[c;H1:1]>>[c:1]OO", _POLITZER),
-         ("[cH1:1]>>[c:1]OO", _KLAPOTKE),
-     ],
-     (+1, 0, 0, +1),
-     "Aromatic C–H → C–OOH (hydroperoxide)."),
+    
     ("epoxidize_CC",
      [
          ("[CX3;!c:1]=[CX3;!c:2]>>[C:1]1[C:2]O1", _GROUP_ADD),
@@ -410,14 +315,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      "Aromatic C–H → C–CHO (formyl)."),
 
     # --- Nitrogen heterocycles ----------------------------------------------
-    ("pyrazole_CH",
-     [
-         ("[cH:1]>>[c:1]c1cc[nH]n1", _KATRITZKY),
-         ("[c;H1:1]>>[c:1]c1cc[nH]n1", _GAO),
-         ("[cH1:1]>>[c:1]c1n[nH]cc1", _KLAPOTKE),
-     ],
-     (0, 0, 0, +1),
-     "Aromatic C–H → C–pyrazole."),
+    
     ("nitrile_to_tetrazole",
      [
          ("[C:1]#N>>[c:1]1nnn[nH]1", _KLAPOTKE),
@@ -462,15 +360,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      ],
      (-1, 0, +1, -1),
      "Ar–N3 → Ar–NH2."),
-    ("nitramine_to_nitrosamine",
-     [
-         ("[NX3;!$(N=O):1][N+](=O)[O-]>>[N:1]N=O", _ZEMAN),
-         ("[NX3:1][N+](=O)[O-]>>[N:1]N=O", _KLAPOTKE),
-         ("[#7X3:1][N+](=O)[O-]>>[#7:1]N=O", _AGRAWAL),
-     ],
-     (-1, -1, -1, +1),
-     "Nitramine N–NO2 \u2194 nitrosamine N–NO (loss of one O; matches "
-     "saturated ring nitramines RDX/HMX/CL-20/TEX)."),
+    
     ("aliphatic_nitro_to_amino",
      [
          ("[CX4:1][N+](=O)[O-]>>[C:1]N", _KLAPOTKE),
@@ -490,15 +380,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      ],
      (0, -1, +1, -1),
      "Aromatic C–H → C–CONH2 (primary amide)."),
-    ("isocyanate_CH",
-     [
-         ("[cH:1]>>[c:1]N=C=O", _GROUP_ADD),
-         ("[c;H1:1]>>[c:1]N=C=O", _KATRITZKY),
-         ("[cH1:1]>>[c:1]N=C=O", _KLAPOTKE),
-     ],
-     (0, +1, -1, 0),
-     "Aromatic C–H → C–NCO (isocyanate)."),
-
+    
     # --- Alkylation (performance-diluting carbon) ---------------------------
     ("methyl_CH",
      [
@@ -621,14 +503,7 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      [("[c:1]Br>>[c:1]F", _GROUP_ADD), ("[c;X3:1]Br>>[c:1]F", _GROUP_ADD), ("[cX3:1]Br>>[c:1]F", _GROUP_ADD)],
      (-1, +1, 0, +1),
      "Aromatic C–Br → C–F."),
-    ("iodo_to_nitro",
-     [("[c:1]I>>[c:1][N+](=O)[O-]", _GROUP_ADD), ("[c;X3:1]I>>[c:1][N+](=O)[O-]", _GROUP_ADD), ("[cX3:1]I>>[c:1][N+](=O)[O-]", _GROUP_ADD)],
-     (-1, +1, +1, -1),
-     "Aromatic C–I → C–NO2."),
-    ("chloro_to_nitro",
-     [("[c:1]Cl>>[c:1][N+](=O)[O-]", _GROUP_ADD), ("[c;X3:1]Cl>>[c:1][N+](=O)[O-]", _GROUP_ADD), ("[cX3:1]Cl>>[c:1][N+](=O)[O-]", _GROUP_ADD)],
-     (-1, +1, +1, 0),
-     "Aromatic C–Cl → C–NO2."),
+    
     ("acetyl_CH",
      [("[cH:1]>>[c:1]C(C)=O", _GROUP_ADD), ("[c;H1:1]>>[c:1]C(=O)C", _GROUP_ADD), ("[cH1:1]>>[c:1]C(C)=O", _GROUP_ADD)],
      (0, -1, -1, -1),
@@ -703,7 +578,6 @@ _PRIMITIVE_ROWS: List[_PrimitiveRow] = [
      "Aromatic C–H → C–CH2CH=CH2."),
 ]
 
-
 # ---------------------------------------------------------------------------
 # Validate primitive SMARTS at import time
 # ---------------------------------------------------------------------------
@@ -745,9 +619,7 @@ def _validate_primitives() -> None:
                     f"outside {{-1, 0, +1}}^4"
                 )
 
-
 _validate_primitives()
-
 
 # ---------------------------------------------------------------------------
 # Map the 81 direction tuples → primitive by L1-nearest Δ.
@@ -759,16 +631,10 @@ _PRIORITY = {
     "nitramine_NH": 0,
     "nitrate_arom_CH": 1,
     "nitrate_alkyl_CH": 2,
-    "tetrazole_CH": 3,
-    "triazole_CH": 4,
-    "azide_arom": 5,
-    "azide_methyl": 6,
     "n_oxide": 7,
     "amino_to_nitro": 8,
     "halogen_Br_to_nitro": 9,
     "cyano_CH": 11,
-    "hydrazino_CH": 12,
-    "methyl_to_nitromethyl": 13,
     "amino_to_azide": 14,
     "fluoro_arom_CH": 15,
     "trifluoromethyl_CH": 16,
@@ -782,26 +648,18 @@ _PRIORITY = {
     "amino_CH": 24,
     "dehydrogenate_CC": 25,
     "add_phenyl_CH": 26,
-    "methyl_to_H": 27,
     "remove_nitro_arom": 28,
     "remove_bromo_arom": 29,
-    "remove_azide_arom": 30,
-    "nitro_to_methyl_arom": 31,
-    "nitramine_to_amine": 32,
     "nitrate_ester_OH": 33,
-    "trinitromethyl": 35,
     "nitroso_arom": 36,
-    "hydroperoxy_CH": 37,
     "epoxidize_CC": 38,
     "formyl_CH": 39,
-    "pyrazole_CH": 44,
     "nitrile_to_tetrazole": 47,
     "fluoro_alkyl": 49,
     "hydrogenate_CC": 50,
     "nitro_to_amino": 51,
     "azide_to_amino": 52,
     "amide_CH": 54,
-    "isocyanate_CH": 55,
     "methyl_CH": 56,
     "ethyl_CH": 57,
     "hydroxymethyl_CH": 58,
@@ -824,8 +682,6 @@ _PRIORITY = {
     "iodo_to_fluoro": 83,
     "bromo_to_chloro": 84,
     "bromo_to_fluoro": 85,
-    "iodo_to_nitro": 86,
-    "chloro_to_nitro": 87,
     "acetyl_CH": 88,
     "tertbutyl_CH": 89,
     "isopropyl_CH": 90,
@@ -847,10 +703,8 @@ _PRIORITY = {
     "identity": 99,
 }
 
-
 def _l1(a: Tuple[int, int, int, int], b: Tuple[int, int, int, int]) -> int:
     return sum(abs(x - y) for x, y in zip(a, b))
-
 
 def _build_strategy_pool() -> Dict[Tuple[int, int, int, int], dict]:
     pool: Dict[Tuple[int, int, int, int], dict] = {}
@@ -890,12 +744,10 @@ def _build_strategy_pool() -> Dict[Tuple[int, int, int, int], dict]:
                         }
     return pool
 
-
 STRATEGY_POOL: Dict[Tuple[int, int, int, int], dict] = _build_strategy_pool()
 
 # Sanity check — we must have exactly 3^4 = 81 keys.
 assert len(STRATEGY_POOL) == 81, f"Expected 81 strategies, got {len(STRATEGY_POOL)}"
-
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -1015,7 +867,6 @@ class StrategyPoolModifier:
 
         return list(all_mods)[:target_count]
 
-
 # Broad family -> the decision the property gap can make.
 # Reagent -> one specific reaction inside that family. SMARTS spellings of the
 # same reaction stay as apply-time fallbacks; they are not planner classes.
@@ -1023,13 +874,8 @@ _REACTION_GROUP: Dict[str, str] = {
     "nitrate_arom_CH": "nitration",
     "nitrate_alkyl_CH": "nitration",
     "nitramine_NH": "nitration",
-    "methyl_to_nitromethyl": "nitration",
     "halogen_Br_to_nitro": "nitration",
-    "azide_arom": "azidation",
-    "azide_methyl": "azidation",
     "amino_to_azide": "azidation",
-    "tetrazole_CH": "heterocycle",
-    "triazole_CH": "heterocycle",
     "n_oxide": "oxidation",
     "amino_to_nitro": "oxidation",
     "hydroxyl_CH": "oxidation",
@@ -1042,34 +888,24 @@ _REACTION_GROUP: Dict[str, str] = {
     "bromo_arom_CH": "halogenation",
     "iodo_arom_CH": "halogenation",
     "amino_CH": "amination",
-    "hydrazino_CH": "amination",
     "cyano_CH": "amination",
     "remove_nitro_arom": "reduction",
     "remove_bromo_arom": "reduction",
-    "remove_azide_arom": "reduction",
-    "nitro_to_methyl_arom": "reduction",
-    "nitramine_to_amine": "reduction",
-    "methyl_to_H": "reduction",
     "dehydrogenate_CC": "dehydrogenation",
     "alkyne_CC": "dehydrogenation",
     "add_phenyl_CH": "arylation",
     "benzyl_CH": "arylation",
     "nitrate_ester_OH": "nitration",
-    "trinitromethyl": "nitration",
     "nitroso_arom": "nitration",
-    "hydroperoxy_CH": "oxidation",
     "epoxidize_CC": "oxidation",
     "formyl_CH": "oxidation",
-    "pyrazole_CH": "heterocycle",
     "nitrile_to_tetrazole": "heterocycle",
     "fluoro_alkyl": "halogenation",
     "hydrogenate_CC": "reduction",
     "nitro_to_amino": "reduction",
     "azide_to_amino": "reduction",
-    "nitramine_to_nitrosamine": "reduction",
     "aliphatic_nitro_to_amino": "reduction",
     "amide_CH": "amination",
-    "isocyanate_CH": "amination",
     "methyl_CH": "alkylation",
     "ethyl_CH": "alkylation",
     "hydroxymethyl_CH": "alkylation",
@@ -1090,8 +926,6 @@ _REACTION_GROUP: Dict[str, str] = {
     "iodo_to_fluoro": "halogenation",
     "bromo_to_chloro": "halogenation",
     "bromo_to_fluoro": "halogenation",
-    "iodo_to_nitro": "nitration",
-    "chloro_to_nitro": "nitration",
     "acetyl_CH": "alkylation",
     "tertbutyl_CH": "alkylation",
     "isopropyl_CH": "alkylation",
@@ -1111,7 +945,6 @@ _REACTION_GROUP: Dict[str, str] = {
     "methylsulfonyl_CH": "oxidation",
     "allyl_CH": "alkylation",
 }
-
 
 def list_primitives() -> List[dict]:
     """Export primitive metadata. ``family_id`` is the specific reaction."""
@@ -1133,7 +966,6 @@ def list_primitives() -> List[dict]:
             }
         )
     return out
-
 
 def list_planner_vocab() -> Tuple[List[str], List[dict]]:
     """Broad families, and one reagent per specific reaction inside them.
@@ -1160,7 +992,6 @@ def list_planner_vocab() -> Tuple[List[str], List[dict]]:
         )
     return groups, reagents
 
-
 def planner_labels(reaction_family: str, reagent_id: Optional[str] = None) -> Tuple[str, str]:
     """Map a pairs row onto (broad family, specific reaction).
 
@@ -1178,7 +1009,6 @@ def planner_labels(reaction_family: str, reagent_id: Optional[str] = None) -> Tu
     if specific in _REACTION_GROUP:
         return raw, specific
     return raw, specific or raw
-
 
 def list_reagents() -> List[dict]:
     """Flat SMARTS-variant reagent vocabulary (stable IDs for the reagent head)."""
@@ -1198,10 +1028,8 @@ def list_reagents() -> List[dict]:
             )
     return out
 
-
 _REAGENT_TEMPLATES: Optional[Dict[str, Chem.Mol]] = None
 _REAGENT_REACTIONS: List = []
-
 
 def reagent_templates() -> Dict[str, Chem.Mol]:
     """Reactant SMARTS templates keyed by reagent_id. Compiled once.
@@ -1224,7 +1052,6 @@ def reagent_templates() -> Dict[str, Chem.Mol]:
         _REAGENT_TEMPLATES = compiled
     return _REAGENT_TEMPLATES
 
-
 @lru_cache(maxsize=8192)
 def matching_reagent_ids(smiles: str) -> Tuple[str, ...]:
     """Reagent ids whose reactant template matches this parent.
@@ -1243,7 +1070,6 @@ def matching_reagent_ids(smiles: str) -> Tuple[str, ...]:
             continue
     return tuple(hits)
 
-
 def matching_family_ids(smiles: str) -> Tuple[str, ...]:
     """Specific reaction names that have a matching SMARTS template."""
     families = []
@@ -1255,11 +1081,9 @@ def matching_family_ids(smiles: str) -> Tuple[str, ...]:
             families.append(family_id)
     return tuple(families)
 
-
 def matching_reaction_ids(smiles: str) -> Tuple[str, ...]:
     """Planner reagent ids: specific reactions applicable to this parent."""
     return matching_family_ids(smiles)
-
 
 def matching_group_ids(smiles: str) -> Tuple[str, ...]:
     """Planner family ids: broad families with at least one applicable reaction."""
@@ -1272,7 +1096,6 @@ def matching_group_ids(smiles: str) -> Tuple[str, ...]:
             groups.append(group)
     return tuple(groups)
 
-
 def reagent_id_for_smarts(family_id: str, smarts: str) -> Optional[str]:
     """Resolve a SMARTS string to its reagent_id within a family."""
     for prim in list_primitives():
@@ -1282,7 +1105,6 @@ def reagent_id_for_smarts(family_id: str, smarts: str) -> Optional[str]:
             if s == smarts:
                 return rid
     return None
-
 
 def get_modification_strategies(smiles: str, property_gap: Dict[str, float],
                                 target_count: int = 20) -> List[str]:

@@ -15,6 +15,7 @@ data/processed/unified_pairs.csv
 data/processed/uspto_pair_hits.jsonl
 data/processed/uspto_prop_cache.jsonl
 data/raw/uspto/
+data/raw/extra/
 *.parquet
 output/
 *.sqlite
