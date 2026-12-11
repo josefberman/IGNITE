@@ -16,9 +16,10 @@ loss averaged over them, so ``--batch-size 16`` here is the same update as its
 default ``--accum-steps 16``. Its per-pair family class weights cancel at batch
 size 1, so the family loss here is unweighted too.
 
-Validation picks the epoch (score = 0.25 family top-1 + site top-1 +
-reagent top-1 given the true family, as in the legacy loop). The test split is
-evaluated once, on the best epoch, only with ``--eval-test``.
+Validation picks the epoch with the highest score (site top-1 + reagent top-1;
+a family head, when the model has one, adds 0.25 times its top-1). The test
+split is scored once, on that epoch. The printed test line is reagent and site
+micro-F1, which are those top-1 accuracies, and macro-F1 of each.
 """
 
 from __future__ import annotations
@@ -44,11 +45,24 @@ NEG = -1e9
 
 
 def selection_score(m: dict) -> float:
-    return 0.25 * m["family_top1"] + m["site_top1"] + m["reagent_oracle_top1"]
+    base = m["site_top1"] + m["reagent_oracle_top1"]
+    fam = m.get("family_top1")
+    if fam is None:
+        return base
+    return 0.25 * fam + base
 
 
 def _family_mask(b, gold: torch.Tensor) -> torch.Tensor:
     allow = b["fam_allow"].clone()
+    has = allow.any(dim=1)
+    allow[torch.arange(len(gold)), gold] = True
+    allow[~has] = True
+    return allow
+
+
+def _applicability_mask(b, gold: torch.Tensor) -> torch.Tensor:
+    """Reagents whose SMARTS matches the parent. The gold reagent is always allowed."""
+    allow = b["reag_match"].clone()
     has = allow.any(dim=1)
     allow[torch.arange(len(gold)), gold] = True
     allow[~has] = True
@@ -90,6 +104,59 @@ def _tie_rank(scores, pos, seg, n):
     return torch.zeros(n, dtype=torch.long).index_add(0, seg, ahead.to(torch.long))
 
 
+def _macro_f1(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    """Unweighted mean of per-class F1. A class counts if it is true or predicted."""
+    if y_true.size == 0:
+        return 0.0
+    labels = np.unique(np.concatenate([y_true, y_pred]))
+    scores = []
+    for c in labels:
+        tp = int(np.sum((y_true == c) & (y_pred == c)))
+        fp = int(np.sum((y_pred == c) & (y_true != c)))
+        fn = int(np.sum((y_true == c) & (y_pred != c)))
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        scores.append(0.0 if precision + recall == 0 else 2 * precision * recall / (precision + recall))
+    return float(np.mean(scores))
+
+
+def _site_classes(b, scores: torch.Tensor):
+    """True and predicted site number per graph, or -1 when the graph has no positive site.
+
+    The number is the product group of the labeled reagent: same product is one
+    site, numbered from 0 by the lowest reacting-atom index. The prediction is
+    the group of the highest-scoring candidate, and a tie keeps the lower index.
+    """
+    B = b["n"]
+    true = torch.full((B,), -1, dtype=torch.long)
+    pred = torch.full((B,), -1, dtype=torch.long)
+    if scores.numel() == 0 or b["cand_group"].numel() == 0:
+        return true, pred
+    scores = scores.detach()
+    device = scores.device
+    seg = b["cand_seg"].to(device)
+    pos = b["cand_pos"].to(device)
+    group = b["cand_group"].to(device)
+    order = torch.arange(scores.numel(), device=device)
+    best = _seg_max(scores, seg, B)
+    is_best = scores == best[seg]
+    win = torch.full((B,), scores.numel(), dtype=torch.long, device=device)
+    win.scatter_reduce_(0, seg[is_best], order[is_best], reduce="amin", include_self=True)
+    present = torch.zeros(B, dtype=torch.bool, device=device)
+    present[seg] = True
+    win_ok = present & (win < scores.numel())
+    pred = pred.to(device)
+    true = true.to(device)
+    pred[win_ok] = group[win[win_ok]]
+    if bool(pos.any()):
+        tg = torch.full((B,), 1 << 30, dtype=torch.long, device=device)
+        tg.scatter_reduce_(0, seg[pos], group[pos], reduce="amin", include_self=True)
+        has = tg < (1 << 30)
+        true[has] = tg[has]
+        pred[~has] = -1
+    return true.cpu(), pred.cpu()
+
+
 def _site_terms(b, atom_logits):
     """Candidate scores, per-pair site loss, and per-pair site rank (0 = top-1; -1 unlabeled)."""
     B = b["n"]
@@ -127,7 +194,8 @@ def _site_terms(b, atom_logits):
         fb = (~lab) & has_t
         if bool(fb.any()):
             rank = torch.where(fb, _tie_rank(atom_logits, tgt > 0, batch, B), rank)
-    return loss, rank
+    true_site, pred_site = _site_classes(b, scores)
+    return loss, rank, true_site, pred_site
 
 
 def _forward(model: MultitaskPlanner, b, fam_pool, *, eval_mode: bool):
@@ -137,14 +205,12 @@ def _forward(model: MultitaskPlanner, b, fam_pool, *, eval_mode: bool):
     z_r, emb_r = enc["reagent"]
     z_s, emb_s = enc["site"]
     fam, reag = b["fam"], b["reag"]
+    has_family = model.has_family_head
     if model.conditioning == "cascade":
-        fam_h = model.family_hidden(z_f, gap)
-        fam_logits = model.family_out(fam_h)
-        reag_h = model.reagent_hidden(z_r, None, gap, emb_r, b["batch"], b["n"], fam_h=fam_h)
-        reag_logits = model.reagent_out(reag_h)
-        site_logits = model.site_logits(emb_s, z_s, gap, b["batch"], reag_h=reag_h)
+        # Reagent sees no family. Site sees the true reagent id.
+        reag_logits = model.reagent_logits(z_r, None, gap, emb_r, b["batch"], b["n"])
+        site_logits = model.site_logits(emb_s, z_s, gap, b["batch"], reagent_idx=reag)
     elif model.conditioning == "parallel":
-        fam_logits = model.family_logits(z_f, gap)
         reag_logits = model.reagent_logits(z_r, None, gap, emb_r, b["batch"], b["n"])
         site_logits = model.site_logits(emb_s, z_s, gap, b["batch"])
     else:
@@ -152,37 +218,50 @@ def _forward(model: MultitaskPlanner, b, fam_pool, *, eval_mode: bool):
         onehot = F.one_hot(fam, model.n_families).to(z_r.dtype)
         reag_logits = model.reagent_logits(z_r, onehot, gap, emb_r, b["batch"], b["n"])
         site_logits = model.site_logits(emb_s, z_s, gap, b["batch"], reag)
-    fam_m = _masked(fam_logits, _family_mask(b, fam))
-    reag_m = _masked(reag_logits, _reagent_mask(b, fam_pool, fam, reag))
-    l_fam = F.cross_entropy(fam_m, fam, reduction="none")
+    if has_family and model.conditioning not in ("parallel", "cascade"):
+        fam_m = _masked(fam_logits, _family_mask(b, fam))
+        l_fam = F.cross_entropy(fam_m, fam, reduction="none")
+        reag_m = _masked(reag_logits, _reagent_mask(b, fam_pool, fam, reag))
+    else:
+        fam_m = None
+        l_fam = reag_logits.new_zeros(b["n"])
+        reag_m = _masked(reag_logits, _applicability_mask(b, reag))
     l_reag = F.cross_entropy(reag_m, reag, reduction="none")
-    l_site, site_rank = _site_terms(b, site_logits)
-    out = {"l_fam": l_fam, "l_reag": l_reag, "l_site": l_site}
+    l_site, site_rank, site_true, site_pred = _site_terms(b, site_logits)
+    out = {"l_fam": l_fam, "l_reag": l_reag, "l_site": l_site, "has_family": has_family}
     if eval_mode:
-        pred_fam = fam_m.argmax(dim=1)
-        top3 = fam_m.topk(min(3, fam_m.size(1)), dim=1).indices
-        if model.conditioning in ("parallel", "cascade"):
-            reag_pred_logits = reag_logits
+        if fam_m is None:
+            pred_fam = torch.full((b["n"],), -1, device=reag.device)
+            fam_ok = torch.zeros(b["n"], dtype=torch.bool, device=reag.device)
+            fam3_ok = fam_ok
+            pred_reag = reag_m.argmax(dim=1)
         else:
+            pred_fam = fam_m.argmax(dim=1)
+            top3 = fam_m.topk(min(3, fam_m.size(1)), dim=1).indices
+            fam_ok = pred_fam == fam
+            fam3_ok = (top3 == fam.unsqueeze(1)).any(dim=1)
             oh_pred = F.one_hot(pred_fam, model.n_families).to(z_r.dtype)
             reag_pred_logits = model.reagent_logits(z_r, oh_pred, gap, emb_r, b["batch"], b["n"])
-        gold_if_right = torch.where(pred_fam == fam, reag, torch.full_like(reag, -1))
-        pmask = _reagent_mask(b, fam_pool, pred_fam, None)
-        right = gold_if_right >= 0
-        pmask[right, reag[right]] = True
-        pred_reag = _masked(reag_pred_logits, pmask).argmax(dim=1)
-        if model.site_reagent_emb is not None:
-            # Training loss stays on the gold reagent. This rank is the site
-            # given the reagent the model just predicted, matching search.
-            _, site_rank = _site_terms(
-                b, model.site_logits(emb_s, z_s, gap, b["batch"], pred_reag)
-            )
+            gold_if_right = torch.where(pred_fam == fam, reag, torch.full_like(reag, -1))
+            pmask = _reagent_mask(b, fam_pool, pred_fam, None)
+            right = gold_if_right >= 0
+            pmask[right, reag[right]] = True
+            pred_reag = _masked(reag_pred_logits, pmask).argmax(dim=1)
+            if model.site_reagent_emb is not None and model.conditioning != "cascade":
+                # Training loss stays on the gold reagent. This rank is the site
+                # given the reagent the model just predicted, matching search.
+                _, site_rank, site_true, site_pred = _site_terms(
+                    b, model.site_logits(emb_s, z_s, gap, b["batch"], pred_reag)
+                )
         out.update(
-            fam_ok=pred_fam == fam,
-            fam3_ok=(top3 == fam.unsqueeze(1)).any(dim=1),
+            fam_ok=fam_ok,
+            fam3_ok=fam3_ok,
+            pred_reag=pred_reag,
             reag_ok=pred_reag == reag,
             reag_oracle_ok=reag_m.argmax(dim=1) == reag,
             site_rank=site_rank,
+            site_true=site_true,
+            site_pred=site_pred,
         )
     return out
 
@@ -191,15 +270,22 @@ def evaluate(model, cache: PairCache, idx: np.ndarray, fam_pool, batch_size: int
     model.eval()
     acc = {k: 0 for k in ("fam", "fam3", "reag", "reag_oracle", "plan", "site", "site3", "site_n", "plan_all")}
     loss_sum = {"fam": 0.0, "reag": 0.0, "site": 0.0}
+    reag_true, reag_pred, site_true, site_pred = [], [], [], []
     n = 0
     with torch.no_grad():
         for s in range(0, len(idx), batch_size):
             b = cache.batch(idx[s : s + batch_size])
             o = _forward(model, b, fam_pool, eval_mode=True)
             n += b["n"]
+            reag_true.append(b["reag"].detach().cpu().numpy())
+            reag_pred.append(o["pred_reag"].detach().cpu().numpy())
+            keep = o["site_true"] >= 0
+            if bool(keep.any()):
+                site_true.append(o["site_true"][keep].numpy())
+                site_pred.append(o["site_pred"][keep].numpy())
             for k in loss_sum:
                 loss_sum[k] += float(o[f"l_{k}"].sum())
-            plan = o["fam_ok"] & o["reag_ok"]
+            plan = (o["fam_ok"] & o["reag_ok"]) if o["has_family"] else o["reag_ok"]
             acc["fam"] += int(o["fam_ok"].sum())
             acc["fam3"] += int(o["fam3_ok"].sum())
             acc["reag"] += int(o["reag_ok"].sum())
@@ -211,14 +297,16 @@ def evaluate(model, cache: PairCache, idx: np.ndarray, fam_pool, batch_size: int
             acc["site3"] += int((lab & (o["site_rank"] < 3)).sum())
             acc["plan_all"] += int((plan & (o["site_rank"] == 0)).sum())
     sn = max(1, acc["site_n"])
+    has_family = model.has_family_head
+    fam_loss = loss_sum["fam"] if has_family else 0.0
     m = {
         "n": n,
-        "loss": (loss_sum["fam"] + w_reag * loss_sum["reag"] + w_site * loss_sum["site"]) / max(1, n),
-        "loss_family": loss_sum["fam"] / max(1, n),
+        "loss": (fam_loss + w_reag * loss_sum["reag"] + w_site * loss_sum["site"]) / max(1, n),
+        "loss_family": (loss_sum["fam"] / max(1, n)) if has_family else None,
         "loss_reagent": loss_sum["reag"] / max(1, n),
         "loss_site": loss_sum["site"] / max(1, n),
-        "family_top1": acc["fam"] / max(1, n),
-        "family_top3": acc["fam3"] / max(1, n),
+        "family_top1": (acc["fam"] / max(1, n)) if has_family else None,
+        "family_top3": (acc["fam3"] / max(1, n)) if has_family else None,
         "reagent_top1": acc["reag"] / max(1, n),
         "reagent_oracle_top1": acc["reag_oracle"] / max(1, n),
         "plan_top1": acc["plan"] / max(1, n),
@@ -227,6 +315,14 @@ def evaluate(model, cache: PairCache, idx: np.ndarray, fam_pool, batch_size: int
         "plan_all_top1": acc["plan_all"] / sn,
         "site_labeled": acc["site_n"],
     }
+    yt = np.concatenate(reag_true) if reag_true else np.zeros(0, dtype=np.int64)
+    yp = np.concatenate(reag_pred) if reag_pred else np.zeros(0, dtype=np.int64)
+    st = np.concatenate(site_true) if site_true else np.zeros(0, dtype=np.int64)
+    sp = np.concatenate(site_pred) if site_pred else np.zeros(0, dtype=np.int64)
+    m["reagent_micro_f1"] = m["reagent_top1"]
+    m["reagent_macro_f1"] = _macro_f1(yt, yp)
+    m["site_micro_f1"] = m["site_top1"]
+    m["site_macro_f1"] = _macro_f1(st, sp)
     m["score"] = selection_score(m)
     return m
 
@@ -241,7 +337,7 @@ def train_multitask(
     data_csv: Path,
     out_dir: Path,
     *,
-    epochs: int = 30,
+    epochs: int = 100,
     patience: int = 7,
     lr: float = 2e-4,
     weight_decay: float = 1e-4,
@@ -384,9 +480,13 @@ def train_multitask(
             vm = evaluate(model, cache, va_idx, fam_pool, 256, loss_reag_weight, loss_site_weight)
             rec.update({f"val_{k}": v for k, v in vm.items() if k != "n"})
             history.append(rec)
+            fam = vm["family_top1"]
+            fam3 = vm["family_top3"]
+            fam_txt = "n/a" if fam is None else f"{fam:.4f}"
+            fam3_txt = "n/a" if fam3 is None else f"{fam3:.4f}"
             print(
-                f"epoch {epoch+1}: train={rec['train_loss']:.4f} val={vm['loss']:.4f} fam={vm['family_top1']:.4f} "
-                f"fam3={vm['family_top3']:.4f} reag={vm['reagent_top1']:.4f} reag_oracle={vm['reagent_oracle_top1']:.4f} "
+                f"epoch {epoch+1}: train={rec['train_loss']:.4f} val={vm['loss']:.4f} fam={fam_txt} "
+                f"fam3={fam3_txt} reag={vm['reagent_top1']:.4f} reag_oracle={vm['reagent_oracle_top1']:.4f} "
                 f"site={vm['site_top1']:.4f} site3={vm['site_top3']:.4f} plan={vm['plan_top1']:.4f} "
                 f"score={vm['score']:.4f} ({train_time:.0f}s)",
                 flush=True,
@@ -410,17 +510,24 @@ def train_multitask(
     test_metrics = None
     if eval_test and len(te_idx) > 0:
         test_metrics = evaluate(model, cache, te_idx, fam_pool, 256, loss_reag_weight, loss_site_weight)
-        print(f"TEST {json.dumps(test_metrics)}", flush=True)
+        print(
+            "TEST "
+            f"reagent micro-F1={test_metrics['reagent_micro_f1']:.4f} "
+            f"macro-F1={test_metrics['reagent_macro_f1']:.4f} "
+            f"site micro-F1={test_metrics['site_micro_f1']:.4f} "
+            f"macro-F1={test_metrics['site_macro_f1']:.4f}",
+            flush=True,
+        )
 
     arch_meta = {
         **model.arch_meta(),
         "encoder": "residual_mp_mean_max",
         "gap_fuse": "film",
         "site_head": "reagent_candidates" if model.site_reagent else "local_context",
-        "reagent_local": "family_only",
+        "reagent_local": "family_only" if model.conditioning == "hierarchical" else "applicability",
         "vocab": "broad_family_specific_reagent",
         "applicability_mask": True,
-        "family_conditioned_reagent": model.conditioning in ("hierarchical", "cascade"),
+        "family_conditioned_reagent": model.conditioning == "hierarchical",
     }
     hparams = {
         "lr": lr,

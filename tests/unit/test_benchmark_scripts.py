@@ -30,6 +30,7 @@ def _log(path, mode, scores):
                 "generation": i,
                 "overall": {"score": s},
                 "fit": {"mape_normalized": s / 10},
+                "synthesis_ease": {"sascore": 2.0 + s},
             }
             for i, s in enumerate(scores)
         ],
@@ -92,7 +93,11 @@ def test_analysis_writes_figures(tmp_path):
     (logs / "junk.json").write_text("not json")
     out = tmp_path / "fig"
     assert ab.main(["--log-dir", str(logs), "--out-dir", str(out)]) == 0
-    for stem in ("best_path_score_vs_generation", "best_path_mape_normalized_vs_generation"):
+    for stem in (
+        "best_path_score_vs_generation",
+        "best_path_mape_normalized_vs_generation",
+        "best_path_sascore_vs_generation",
+    ):
         for ext in ("pdf", "svg", "png", "csv"):
             assert (out / f"{stem}.{ext}").stat().st_size > 0
     from PIL import Image

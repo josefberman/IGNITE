@@ -59,6 +59,14 @@ def planner_selected(
     gap_t = torch.tensor([gap], dtype=torch.float32)
     with torch.no_grad():
         z, _, atom_emb = model.encode(x.unsqueeze(0), gap_t, edge)
+        if not getattr(model, "has_family_head", True):
+            reag_logits = model.forward_reagent(z, gap=gap_t, atom_emb=atom_emb).squeeze(0).clone()
+            for i, rid in enumerate(bundle.reagent_names):
+                if reactions and rid not in reactions:
+                    reag_logits[i] = -1e9
+            if not bool((reag_logits > -1e8).any()):
+                return None
+            return bundle.reagent_names[int(reag_logits.argmax())]
         fam_logits = model.forward_family(z, gap_t).squeeze(0).clone()
         if groups:
             for i, name in enumerate(bundle.family_names):

@@ -80,7 +80,8 @@ def test_fork_configs_shapes_and_meta_roundtrip(cfg):
     n = x.size(1)
     assert z.shape == (1, 3 * model.hidden)
     assert atom_emb.shape == (1, n, 6 * model.hidden)
-    assert model.forward_family(z, gap).shape == (1, nf)
+    if model.has_family_head:
+        assert model.forward_family(z, gap).shape == (1, nf)
     assert model.forward_reagent(z, family_idx=torch.tensor([0]), gap=gap, atom_emb=atom_emb).shape == (1, nr)
     assert model.forward_sites(atom_emb, z, gap, reagent_idx=torch.tensor([1])).shape == (n,)
     rebuilt = build_planner(model.arch_meta(), nf, nr)
@@ -88,7 +89,8 @@ def test_fork_configs_shapes_and_meta_roundtrip(cfg):
     rebuilt.load_state_dict(model.state_dict())
     rebuilt.eval()
     z_r, _, _ = rebuilt.encode(x, gap, edge)
-    assert torch.allclose(rebuilt.forward_family(z_r, gap), model.forward_family(z, gap))
+    if model.has_family_head:
+        assert torch.allclose(rebuilt.forward_family(z_r, gap), model.forward_family(z, gap))
 
 
 def test_branches_have_private_parameters():
@@ -368,7 +370,11 @@ def test_parallel_heads_ignore_family_and_reagent():
     rebuilt.load_state_dict(model.state_dict())
     rebuilt.eval()
     z_r, _, a_r = rebuilt.encode(x, gap, edge)
-    assert torch.allclose(rebuilt.forward_family(z_r, gap), model.forward_family(z, gap))
+    assert not model.has_family_head
+    assert torch.allclose(
+        rebuilt.forward_reagent(z_r, gap=gap, atom_emb=a_r),
+        model.forward_reagent(z, gap=gap, atom_emb=atom_emb),
+    )
 
 
 def test_cascade_hidden_roundtrip_and_gradients():
@@ -377,18 +383,29 @@ def test_cascade_hidden_roundtrip_and_gradients():
     x, gap, edge = _inputs()
     z, _, atom_emb = model.encode(x, gap, edge)
     n = x.size(1)
-    assert model.forward_family(z, gap).shape == (1, nf)
+    reag = torch.tensor([3])
+    assert not model.has_family_head
+    assert model.site_reagent_emb is not None
     assert model.forward_reagent(z, gap=gap, atom_emb=atom_emb).shape == (1, nr)
-    assert model.forward_sites(atom_emb, z, gap).shape == (n,)
+    s0 = model.forward_sites(atom_emb, z, gap, reagent_idx=reag)
+    s1 = model.forward_sites(atom_emb, z, gap, reagent_idx=torch.tensor([8]))
+    assert s0.shape == (n,)
+    assert not torch.equal(s0, s1)
+    r0 = model.forward_reagent(z, family_idx=torch.tensor([0]), gap=gap, atom_emb=atom_emb)
+    r1 = model.forward_reagent(z, family_idx=torch.tensor([4]), gap=gap, atom_emb=atom_emb)
+    assert torch.equal(r0, r1)
     rebuilt = build_planner(model.arch_meta(), nf, nr)
     assert rebuilt.conditioning == "cascade"
     rebuilt.load_state_dict(model.state_dict())
     rebuilt.eval()
     z_r, _, a_r = rebuilt.encode(x, gap, edge)
-    assert torch.allclose(rebuilt.forward_family(z_r, gap), model.forward_family(z, gap))
     assert torch.allclose(
         rebuilt.forward_reagent(z_r, gap=gap, atom_emb=a_r),
         model.forward_reagent(z, gap=gap, atom_emb=atom_emb),
+    )
+    assert torch.allclose(
+        rebuilt.forward_sites(a_r, z_r, gap, reagent_idx=reag),
+        s0,
     )
 
     def touched(p):
@@ -398,21 +415,20 @@ def test_cascade_hidden_roundtrip_and_gradients():
     model.zero_grad()
     z, _, atom_emb = model.encode(x, gap, edge)
     model.forward_reagent(z, gap=gap, atom_emb=atom_emb).sum().backward()
-    assert touched(model.family_mix[0].weight)
     assert touched(model.reagent_mix[0].weight)
     assert not touched(model.site_mix[0].weight)
+    assert not touched(model.site_reagent_emb.weight)
 
     model.zero_grad()
     z, _, atom_emb = model.encode(x, gap, edge)
-    model.forward_sites(atom_emb, z, gap).sum().backward()
-    assert touched(model.family_mix[0].weight)
-    assert touched(model.reagent_mix[0].weight)
+    model.forward_sites(atom_emb, z, gap, reagent_idx=reag).sum().backward()
+    assert not touched(model.reagent_mix[0].weight)
     assert touched(model.site_mix[0].weight)
+    assert touched(model.site_reagent_emb.weight)
 
     par = MultitaskPlanner(nf, nr, shared_mp=3, shared_fc=2, conditioning="parallel")
     z, _, atom_emb = par.encode(x, gap, edge)
     par.forward_sites(atom_emb, z, gap).sum().backward()
-    assert not touched(par.family_mix[0].weight)
     assert not touched(par.reagent_mix[0].weight)
     assert touched(par.site_mix[0].weight)
 

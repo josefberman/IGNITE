@@ -28,7 +28,7 @@ Claims that are safe to carry into a paper are marked as measured. The family-he
 
 IGNITE designs a short reaction path from a known energetic molecule toward four user-specified properties: crystal density, detonation velocity, detonation pressure, and solid heat of formation. The search is a beam search. At each node a proposer names a reagent and a reaction site; RDKit applies that reagent's SMARTS; an XGBoost model estimates the four properties of the product; invalid and critically hazardous structures are rejected; survivors are ranked by property error and synthetic accessibility.
 
-Two proposers share one catalog of 73 reagents in 12 families. The rule-based proposer ranks reagents by the sign of their design effect and picks a site by a seeded shuffle. The learned proposer is a multitask message-passing network with a family head, a reagent head, and a site head, in three layouts (§6). Training uses recorded reactions only (§7), and the input target is one the recorded child is closer to than the parent (§8.1). On the parent-grouped test split of the earlier 90-reagent catalog, architecture 3 has the highest selection score, 2.0484, against 2.0461 and 2.0455 (§9.1). On the current 73-reagent test split, without the true family supplied, the architecture 3 trained on 5 Dec 2026 names the recorded reagent on 85.9% of 9,390 rows, against 1.8% for the sign ranker. Given the recorded reagent, its site head matches on 93.3% of 9,366 rows, against 71.5% for the shuffle (§9.2).
+Two proposers share one catalog of 73 reagents in 12 families. The rule-based proposer ranks reagents by the sign of their design effect and picks a site by a seeded shuffle. The learned proposer is a multitask message-passing network with a reagent head and a site head, in three layouts (§6). Training uses recorded reactions only (§7), and the input target is one the recorded child is closer to than the parent (§8.1). On the parent-grouped test split of the earlier 90-reagent catalog, which still had a family head, architecture 3 has the highest selection score, 2.0484, against 2.0461 and 2.0455 (§9.1). On the current 73-reagent test split, without the true family supplied, the architecture 3 trained on 5 Dec 2026 names the recorded reagent on 85.9% of 9,390 rows, against 1.8% for the sign ranker. Given the recorded reagent, its site head matches on 93.3% of 9,366 rows, against 71.5% for the shuffle (§9.2).
 
 The head ablations in §10 have not been run.
 
@@ -214,7 +214,7 @@ Some of the 66 directions have more than one reagent, because the reactions diff
 | +1 | 0 | 0 | +1 | `hydroperoxy_CH` | 0 |
 | +1 | +1 | 0 | +1 | `trinitromethyl` | 0 |
 
-The learned proposer predicts a family and then a reagent inside it. The rule-based proposer never reads the family. Both lists are the same reagent ids.
+The learned proposer predicts a reagent, then a site. It does not predict a family. The rule-based proposer never reads the family. Both lists are the same reagent ids.
 
 ### 5.2 Rule-based proposer
 
@@ -235,7 +235,7 @@ This proposer is the baseline in §9. It is also a complete search mode: planner
 
 Module: `ml/models/architectures.py`, class `MultitaskPlanner`. The three training scripts are `scripts/train_arch1_parallel.py`, `scripts/train_arch2_cascade_fc.py`, and `scripts/train_arch3_cascade.py`.
 
-All three instantiate the same trunk and the same three towers. They differ in whether a head can see the previous head, and in whether two dense layers sit on the shared graph vector.
+All three instantiate the same trunk and the same two towers. They differ in whether the site tower sees the reagent, and in whether two dense layers sit on the shared graph vector. None of them has a family head.
 
 ### 6.1 Shared trunk
 
@@ -243,24 +243,25 @@ The encoder is residual bond message passing.
 
 - Atom projection, then **3 shared message-passing layers**, hidden size 128, dropout 0.15, 5 bond-type embeddings (single, double, triple, aromatic, other).
 - Mean-plus-max readout, FiLM from the signed normalized target−parent gap, and a gap-aware attention over atoms, fused into one graph vector.
-- Three towers, each one hidden layer of width 128:
-  - **family** — which class of reaction;
-  - **reagent** — which reaction inside the class;
+- Two towers, each one hidden layer of width 128:
+  - **reagent** — which reaction, among reagents whose SMARTS matches the parent;
   - **site** — a logit per atom. At training time the loss is a softmax over the reagent's candidate sites, and every site that yields the labeled child is correct.
 
-The family head and the reagent head together name the next reaction. The site head, followed by execution of the SMARTS, names the candidate molecules. Online, those candidates are returned even when the predicted MAPE is higher than the parent's, closest first (§6.4).
+The reagent head names the next reaction. The site head, followed by execution of the SMARTS, names the candidate molecules. Online, those candidates are returned even when the predicted MAPE is higher than the parent's, closest first (§6.4).
 
 ### 6.2 The three layouts
 
-| | Conditioning | Shared dense layers | Parameters | Checkpoint |
-| --- | --- | ---: | ---: | --- |
-| Architecture 1 | parallel | 2 | 305,516 | `output/arch1/planner.pt` |
-| Architecture 2 | cascade | 2 | 338,284 | `output/arch2/planner.pt` |
-| Architecture 3 | cascade | 0 | 304,748 | `output/arch3/planner.pt` |
+| | Conditioning | Shared dense layers | Parameters |
+| --- | --- | ---: | ---: |
+| Architecture 1 | parallel | 2 | 284,751 |
+| Architecture 2 | cascade | 2 | 310,479 |
+| Architecture 3 | cascade | 0 | 276,943 |
 
-**Parallel (architecture 1).** Each tower reads the shared vector and the gap. The reagent tower does not receive the family, and the site tower does not receive the reagent. An error in one head is not an input to the next.
+**Parallel (architecture 1).** Each tower reads the shared vector and the gap. The site tower does not receive the reagent. An error in one head is not an input to the next.
 
-**Cascade (architectures 2 and 3).** The reagent tower reads the family tower's hidden state. The site tower reads the reagent tower's hidden state. Training and inference both use that forward pass, so the later head sees the model's own prediction. Architecture 2 applies two shared dense layers to the graph vector before the fork. Architecture 3 forks from the graph vector directly.
+**Cascade (architectures 2 and 3).** The reagent tower reads only the shared vector and the gap. It is not given a family. The site tower reads an embedding of the reagent id. Training supplies the true reagent. At search time the site tower receives the reagent the search is placing. Architecture 2 applies two shared dense layers to the graph vector before the fork. Architecture 3 forks from the graph vector directly.
+
+The checkpoints in `output/arch1`, `output/arch2`, and `output/arch3` were trained with a family head. They do not match this layout. The numbers in §9 are those earlier runs.
 
 A fourth layout, with a private message-passing stack on the site branch only, was removed from the project.
 
@@ -273,13 +274,13 @@ Hidden size 128, 3 shared message-passing layers, one-layer towers, dropout 0.15
 `ModificationMechanism.expand` in planner mode:
 
 1. Encode the parent and the signed normalized gap t − y.
-2. Rank the applicable families, and the reagents inside each family.
+2. Rank the reagents whose SMARTS matches the parent.
 3. Take the next three reagents in that order, skipping reagents already tried on this parent. One call does not spend the rest of the list.
-4. For each of those reagents, keep the site head's top three products, highest mean site logit first.
+4. For each of those reagents, keep the site head's top three products, highest mean site logit first. Architectures 2 and 3 pass that reagent's id into the site tower.
 5. Predict each product's four properties. Keep the product whether or not its MAPE is higher than the parent's. Return the lowest MAPE first, up to the beam width.
-6. Tag accepted children `planner="learned"` and record the predicted family and reagent.
+6. Tag accepted children `planner="learned"` and record the reagent. The family field is the catalog family of that reagent, not a prediction.
 
-The true family and the true reagent are not inputs at search time. The reagent is one of the three the model ranked highest among those not yet tried, and the site is one of the three it ranked highest for that reagent. The gold labels in §8 are used only while a training pair is being scored.
+The true reagent is not an input at search time. The reagent is one of the three the model ranked highest among those not yet tried, and the site is one of the three it ranked highest for that reagent. The gold reagent in §8 is used only while a training pair is being scored.
 
 ---
 
@@ -339,31 +340,29 @@ Trainer: `ml/training/train_multitask.py`, called from `ml/training/cv_train.py`
 
 For each pair the loss is the sum of:
 
-- **family** cross-entropy over families whose SMARTS matches the parent, with the gold family always allowed;
-- **reagent** cross-entropy over reagents in the true family that match the parent, with the gold reagent always allowed;
-- **site** softmax over the gold reagent's candidate sites. Every site that produces the labeled child is a positive. If no candidate is labeled, the softmax is over all atoms.
+- **reagent** cross-entropy over reagents whose SMARTS matches the parent, with the gold reagent always allowed. The true family is not supplied and does not restrict the classes;
+- **site** softmax over the gold reagent's candidate sites. Every site that produces the labeled child is a positive. If no candidate is labeled, the softmax is over all atoms. Architectures 2 and 3 also receive an embedding of that gold reagent. Architecture 1 does not.
 
-Each term has weight 1. There is no property-delta regression in this loss. The supervised reaction is the recorded one, and it is a reaction that decreases the gap to the target shown as input.
+Each term has weight 1. There is no family term and no property-delta regression in this loss. The supervised reaction is the recorded one, and it is a reaction that decreases the gap to the target shown as input.
 
 During training that target is the recorded child's properties, or a nearby point, kept only when the child's MAPE to it is lower than the parent's (`sample_gap_reducing_target`). The encoded input is the signed, normalized target − parent, the same encoding inference uses for the user's target. Evaluation uses the recorded child as the target, so the reported top-1 does not depend on the draw.
 
 ### 8.2 Epoch selection
 
-These three scores are how a training pair is graded. Each head is graded on its own decision, with the previous gold label supplied, because that label is known for the pair. Top-1 is the only cutoff: the argmax either matches the label or it does not.
+These two scores are how a training pair is graded. Top-1 is the only cutoff: the argmax either matches the label or it does not.
 
 ```text
-score = 0.25 × (family top-1) + (site top-1 | true reagent) + (reagent top-1 | true family)
+score = (site top-1) + (reagent top-1)
 ```
 
-Family is down-weighted because a correct reagent already implies a family. Early stopping keeps the epoch with the highest validation score. Patience is 7. The test split is scored once, on that epoch.
+Early stopping keeps the epoch with the highest validation score. Patience is 7. The test split is scored once, on that epoch. The printed test line reports four numbers and no top-3. Reagent micro-F1 is the reagent top-1, and site micro-F1 is the site top-1. Macro-F1 is the unweighted mean of per-class F1. A reagent class is a reagent id. A site class is the local site number: products of the labeled reagent that share a child are one site, ordered by the lowest reacting-atom index. A class counts if it is a true label or a prediction.
 
 | Name | What is supplied | Definition |
 | --- | --- | --- |
-| Family top-1 | the parent and the gap | The top family is the labeled family |
-| Reagent top-1 | the true family | The top reagent, among reagents in that family, is the labeled reagent |
-| Site top-1 | the true reagent | The top site, among that reagent's candidate sites, is a site that yields the labeled child |
+| Reagent top-1 | the parent and the gap | The top reagent, among reagents whose SMARTS matches the parent, is the labeled reagent |
+| Site top-1 | the true reagent on architectures 2 and 3; nothing further on architecture 1 | The top site, among that reagent's candidate sites, is a site that yields the labeled child |
 
-Supplying the true family to the reagent score, and the true reagent to the site score, is the same conditioning the loss uses: the reagent loss is over the true family's reagents, and the site loss is a softmax over the true reagent's sites. It measures that head, not the chain.
+The reagent score is not given the true family. On architectures 2 and 3 the site score is given the true reagent, which is the same reagent the site loss sees. It measures that head, not the reagent the search would have selected.
 
 At inference those labels do not exist (§6.4). The reagent head is not given the true family, and the site head is not given the true reagent. Search takes the next three reagents in the model's order, then the top three sites of each. A correct site score in this table does not mean the search would have selected that reagent.
 
@@ -375,7 +374,7 @@ At inference those labels do not exist (§6.4). The reagent head is not given th
 | Split | Parent-grouped and reagent-stratified, 80/10/10, seed 42: 75,231 train / 9,412 validation / 9,390 test. Every row of one parent stays in one split. Parents are assigned rarest reagent first, so each reagent's three counts are its share of the 94,033 rows. Every reagent has at least 11 rows, so each has a row in train, validation, and test. The scaffold label stored in the CSV is not used. |
 | Optimizer | AdamW, learning rate 2×10⁻⁴, weight decay 10⁻⁴ |
 | Batch size | 16 |
-| Epochs | 30, patience 7 |
+| Epochs | 100, patience 7 |
 | Applicability masks | on |
 
 ---
@@ -384,7 +383,7 @@ At inference those labels do not exist (§6.4). The reagent head is not given th
 
 ### 9.1 The three architectures
 
-Held-out test of the three runs trained on 27 Nov 2026. Architectures 1 and 2 are still `output/arch1/model_card.json` and `output/arch2/model_card.json`. The architecture-3 column is that same run; `output/arch3/model_card.json` was replaced on 5 Dec 2026 by the 73-reagent training reported in §9.2, so these architecture-3 numbers are no longer in that file. Each run used the gap-reducing target in §8.1. The split is the unstratified parent-grouped split, 80% train / 10% validation / 10% test, seed 42, on the 64,569 recorded pairs: 6,456 test pairs, of which 6,441 have a site label. It is not the reagent-stratified split in §8.3, and it uses the 90-reagent catalog. The columns are the §8.2 scores. Higher is better. The epoch is the one early stopping kept.
+Held-out test of the three runs trained on 27 Nov 2026. Architectures 1 and 2 are still `output/arch1/model_card.json` and `output/arch2/model_card.json`. The architecture-3 column is that same run; `output/arch3/model_card.json` was replaced on 5 Dec 2026 by the 73-reagent training reported in §9.2, so these architecture-3 numbers are no longer in that file. Each run used the gap-reducing target in §8.1. The split is the unstratified parent-grouped split, 80% train / 10% validation / 10% test, seed 42, on the 64,569 recorded pairs: 6,456 test pairs, of which 6,441 have a site label. It is not the reagent-stratified split in §8.3, and it uses the 90-reagent catalog. The columns use that run's score, 0.25 × family top-1 + site top-1 given the true reagent + reagent top-1 given the true family. That is not the score in §8.2. Higher is better. The epoch is the one early stopping kept.
 
 | | Epoch | Family top-1 | Reagent top-1, true family | Site top-1, true reagent | Score |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -404,6 +403,8 @@ Architecture 3 has the highest selection score. Architecture 1 is 0.0023 behind 
 | Site, given the recorded reagent | 9,366 | 0.933 | 0.715 |
 | Gap direction | 9,390 | 0.861 | 0.255 |
 
+Micro-F1 is the accuracy in that table. On the same rows, rule-based macro-F1 is 0.019 for the reagent and 0.192 for the site. Macro-F1 is the unweighted mean of per-class F1. A reagent class is a reagent id (73 classes appear). A site class is the local site number (18 classes appear).
+
 **Reagent.** Architecture 3 takes its top family, then its top reagent inside that family, among reagents whose SMARTS matches the parent. The true family is not supplied. The rule-based proposer takes the first gap-ranked reagent that matches the parent. The label is the reagent that produced the recorded child. The sign table has 66 directions, and several reagents share one, so a ranker that sees only signs cannot identify which of those reagents was used. The learned head names the recorded reagent on 85.9% of rows. The 0.918 reagent top-1 in the model card is higher because that score is given the true family.
 
 **Site.** Both methods are given the recorded reagent, so the comparison is the site decision alone. A site is one distinct product; symmetric atoms that give the same product count as one site, numbered within that parent by the lowest reacting-atom index. Architecture 3 picks the candidate with the highest mean site-head score. The rule-based proposer picks the first product of a seeded shuffle. The head matches the recorded product on 93.3% of rows. The shuffle matches on 71.5%, which is what a shuffle does when many reagents have only one or two products. Twenty-four test rows had no candidate whose product was the recorded child and are absent from this count.
@@ -414,7 +415,7 @@ This is a next-reaction and next-product comparison. It is not a claim about the
 
 ### 9.3 Search trajectories
 
-`docs/figures/benchmark_s50_d20_w5_k3/` plots, over 50 targets, the mean best-path score and the mean normalized MAPE against generation. The beam is width 5, depth 20, top K 3. Lower is better. A run that ends early keeps its final value at later generations (carry-forward), and each mode is extended only to the longest path observed for that mode.
+`docs/figures/benchmark_s50_d20_w5_k3/` plots, over 50 targets, the mean best-path score and the mean normalized MAPE against generation. The same script writes the mean SA score as `best_path_sascore_vs_generation`. The beam is width 5, depth 20, top K 3. Lower is better. A run that ends early keeps its final value at later generations (carry-forward), and each mode is extended only to the longest path observed for that mode.
 
 | Mode | Last generation reported | Mean score ± s.d. | Mean MAPE/100 ± s.d. |
 | --- | ---: | ---: | ---: |
@@ -439,13 +440,13 @@ Cannot claim yet:
 
 ## 10. Ablation protocol (not yet run)
 
-No family-head ablation and no site-head ablation has been trained or evaluated. The protocol below is what the paper's ablation section should run. Do not fill the tables until the runs exist.
+No family-head ablation and no site-head ablation has been trained or evaluated. The protocol below was written for the family-head layout. The architectures in §6 no longer have a family head, so A0–A2 are not runs of the current model. Do not fill the tables until the runs exist.
 
 The question is whether each auxiliary head earns its place inside architecture 3, which is the selected model. The trunk, the optimizer, the split, and the reagent loss stay fixed. Only the lesion changes.
 
 ### 10.1 Family head
 
-The family head is a coarse label over the twelve classes, and a correct reagent already determines the family. Architecture 3 still feeds the family hidden state into the reagent tower. The reagent top-1 in §8.2 supplies the true family, and the site top-1 supplies the true reagent. Those are training scores. Inference does not supply either label (§6.4). Removing the family head could hurt the cascade, because the reagent tower would lose that hidden state, or it could be neutral, because the reagent head already solves the finer task.
+The family head was a coarse label over the twelve classes, and a correct reagent already determines the family. The current architectures do not have that head: the reagent tower reads the shared vector and the gap (§6). The table is the comparison that was specified while the head was still in the model. It has not been run.
 
 Three runs, same architecture-3 trunk:
 
@@ -467,7 +468,7 @@ Three runs. The reagent tower is architecture 3 in every case. The site policy c
 
 | Run | Site head | How the product is chosen |
 | --- | --- | --- |
-| B0, reference | trained, cascade from the reagent hidden | site head names the top three products of each of the top three reagents; they are kept even if farther from the target than the parent, lowest MAPE first (§6.4) |
+| B0, reference | trained; architectures 2 and 3 embed the reagent id | site head names the top three products of each of the top three reagents; they are kept even if farther from the target than the parent, lowest MAPE first (§6.4) |
 | B1, lesion | not trained; its loss weight is 0 | seeded shuffle of the chosen reagent's products, as in §5.2 |
 | B2, estimator site | not trained | rank the chosen reagent's products by alignment of the XGBoost delta with the gap, with no site head |
 

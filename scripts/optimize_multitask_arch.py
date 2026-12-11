@@ -121,8 +121,10 @@ def row_from_card(c: dict, stage: str, out_dir: Path, minutes: float, err: str) 
         v = card["best_val"]
         row.update(
             n_params=card["n_params"], best_epoch=card["best_epoch"], epochs_run=len(card["history"]),
-            val_score=f"{v['score']:.4f}", val_family_top1=f"{v['family_top1']:.4f}",
-            val_family_top3=f"{v['family_top3']:.4f}", val_reagent_top1=f"{v['reagent_top1']:.4f}",
+            val_score=f"{v['score']:.4f}",
+            val_family_top1="n/a" if v["family_top1"] is None else f"{v['family_top1']:.4f}",
+            val_family_top3="n/a" if v["family_top3"] is None else f"{v['family_top3']:.4f}",
+            val_reagent_top1=f"{v['reagent_top1']:.4f}",
             val_reagent_oracle_top1=f"{v['reagent_oracle_top1']:.4f}", val_site_top1=f"{v['site_top1']:.4f}",
             val_site_top3=f"{v['site_top3']:.4f}", val_plan_top1=f"{v['plan_top1']:.4f}",
             val_plan_all_top1=f"{v['plan_all_top1']:.4f}", val_loss=f"{v['loss']:.4f}",

@@ -40,7 +40,7 @@ def main(
     ap.add_argument("--data", type=Path, default=ROOT / "data" / "processed" / "unified_pairs.csv")
     ap.add_argument("--out", type=Path, default=out)
     ap.add_argument("--cache", type=Path, default=None)
-    ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--epochs", type=int, default=100)
     ap.add_argument("--patience", type=int, default=7)
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--batch-size", type=int, default=16)

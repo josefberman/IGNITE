@@ -251,6 +251,10 @@ class LearnedPlannerBundle:
                 z, family_idx=fam_idx, gap=gap_t, atom_emb=atom_emb
             ).squeeze(0).clone()
             matched = set(matching_reaction_ids(parent_smiles))
+            if matched and not family_id:
+                for i, rid in enumerate(self.reagent_names):
+                    if rid not in matched:
+                        logits[i] = -1e9
             if family_id:
                 allowed = set(self.family_to_reagent_ids.get(family_id, []))
                 for i, rid in enumerate(self.reagent_names):
@@ -524,37 +528,55 @@ class ModificationMechanism:
             # best path once that edit stops improving, and spending every
             # shortlisted reagent in the same call leaves the parent nothing
             # else to try.
-            n_fam = max(1, len(self.learned.family_names))
             n_reag = max(1, len(self.learned.reagent_names))
-            families, _sites, reag_by_fam = self.learned.plan(
-                parent_smiles,
-                gap_vec,
-                k_families=n_fam,
-                k_reagents=min(n_reag, max(3, len(tried) + 3)),
-            )
-            # The three heads propose the reactions. With a property model,
-            # order products by predicted MAPE, closest first, and keep a
+            z_enc, atom_emb = self.learned.encode(parent_smiles, gap_vec)
+            has_family = getattr(self.learned._model, "has_family_head", True)
+            proposals: List[Tuple[str, str, str, str]] = []
+            n_chosen = 0
+            if has_family:
+                n_fam = max(1, len(self.learned.family_names))
+                families, _sites, reag_by_fam = self.learned.plan(
+                    parent_smiles,
+                    gap_vec,
+                    k_families=n_fam,
+                    k_reagents=min(n_reag, max(3, len(tried) + 3)),
+                )
+                shortlist = (
+                    (group, reaction_id)
+                    for group in families
+                    for reaction_id in reag_by_fam.get(group, [])
+                )
+            else:
+                ranked_ids = self.learned.propose_reagents(
+                    parent_smiles,
+                    gap_vec,
+                    k=min(n_reag, max(3, len(tried) + 3)),
+                    z=z_enc,
+                    atom_emb=atom_emb,
+                )
+                group_of = {
+                    rid: fam
+                    for fam, rids in self.learned.family_to_reagent_ids.items()
+                    for rid in rids
+                }
+                shortlist = ((group_of.get(rid, rid), rid) for rid in ranked_ids)
+            # The reagent and site heads propose the reactions. With a property
+            # model, order products by predicted MAPE, closest first, and keep a
             # product even when that MAPE is higher than the parent's. Without
             # one, keep the heads' own order. A reagent with no product does
             # not use a slot.
-            z_enc, atom_emb = self.learned.encode(parent_smiles, gap_vec)
-            proposals: List[Tuple[str, str, str, str]] = []
-            n_chosen = 0
-            for group in families:
-                for reaction_id in reag_by_fam.get(group, []):
-                    if reaction_id in tried:
-                        continue
-                    tried.add(reaction_id)
-                    ranked_sites = self.learned.rank_reagent_sites(
-                        parent_smiles, mol, gap_vec, reaction_id, z=z_enc, atom_emb=atom_emb
-                    )
-                    if not ranked_sites:
-                        continue
-                    for smi, smarts in ranked_sites[:3]:
-                        proposals.append((smi, group, reaction_id, smarts))
-                    n_chosen += 1
-                    if n_chosen >= 3:
-                        break
+            for group, reaction_id in shortlist:
+                if reaction_id in tried:
+                    continue
+                tried.add(reaction_id)
+                ranked_sites = self.learned.rank_reagent_sites(
+                    parent_smiles, mol, gap_vec, reaction_id, z=z_enc, atom_emb=atom_emb
+                )
+                if not ranked_sites:
+                    continue
+                for smi, smarts in ranked_sites[:3]:
+                    proposals.append((smi, group, reaction_id, smarts))
+                n_chosen += 1
                 if n_chosen >= 3:
                     break
             if self.property_predictor is None:

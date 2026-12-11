@@ -425,8 +425,9 @@ DEFAULT_MT_TOWER_LAYERS = 1
 DEFAULT_MT_TOWER_HIDDEN = DEFAULT_HIDDEN
 # "hierarchical": reagent tower sees the family one-hot, site tower the reagent id
 # (the ModificationPlanner chain). "none": three parallel, unconditioned heads
-# (legacy). "parallel": same wiring as none, split towers so hiddens exist.
-# "cascade": reagent reads the family hidden, site reads the reagent hidden.
+# (legacy). "parallel" and "cascade" have no family head. Both read only the
+# shared vector and the gap for the reagent. "cascade" also gives the site
+# tower an embedding of the reagent id (the true reagent in training).
 MT_CONDITIONING = ("hierarchical", "none", "parallel", "cascade")
 DEFAULT_MT_CONDITIONING = "hierarchical"
 
@@ -501,10 +502,13 @@ def _shared_fc(hidden: int, n_layers: int, dropout: float) -> nn.Module:
 
 
 class MultitaskPlanner(nn.Module):
-    """Shared trunk that forks into family, reagent, and site branches.
+    """Shared trunk that forks into reagent and site branches.
+
+    ``conditioning="hierarchical"`` and ``"none"`` still build a family head,
+    for the legacy planner. ``"parallel"`` and ``"cascade"`` do not.
 
     Trunk: atom projection and ``shared_mp`` residual bond message-passing
-    layers, shared by all three tasks.
+    layers, shared by every task that is built.
 
     Fork point:
 
@@ -515,18 +519,20 @@ class MultitaskPlanner(nn.Module):
       ``branch_mp`` private message-passing layers and its own readout / FiLM /
       attention / fuse block (``shared_fc`` must be 0).
 
-    Towers: family MLP, reagent MLP, per-atom site MLP, with
-    ``*_tower_layers`` hidden layers of width ``tower_hidden``. With
-    ``conditioning="hierarchical"`` the reagent tower also gets the family
-    (one-hot of the true family in training, the predicted family at
-    inference) and the site tower gets an embedding of the reagent, as in
-    ``ModificationPlanner``. With ``conditioning="none"`` the three heads are
-    parallel and see only their branch of the shared representation and the
-    gap; ``family_idx`` / ``reagent_idx`` are ignored and the site head is
-    reagent-blind (``site_reagent`` is False). ``parallel`` is the same
-    wiring with split hidden/logit modules. ``cascade`` feeds the family
-    hidden into the reagent tower and the reagent hidden into the site
-    tower; training and inference use that forward, not the true labels.
+    Towers: reagent MLP and per-atom site MLP, with ``*_tower_layers`` hidden
+    layers of width ``tower_hidden``. A family MLP is built only for
+    ``hierarchical`` and ``none``. With ``conditioning="hierarchical"`` the
+    reagent tower also gets the family (one-hot of the true family in
+    training, the predicted family at inference) and the site tower gets an
+    embedding of the reagent, as in ``ModificationPlanner``. With
+    ``conditioning="none"`` the three heads are parallel and see only their
+    branch of the shared representation and the gap; ``family_idx`` /
+    ``reagent_idx`` are ignored and the site head is reagent-blind
+    (``site_reagent`` is False). ``parallel`` has no family head: the reagent
+    and site towers each read the shared vector and the gap, and neither sees
+    the other. ``cascade`` also has no family head. The reagent tower reads
+    only the shared vector and the gap. The site tower reads an embedding of
+    the reagent id, which training sets to the true reagent.
 
     ``shared_mp=L, branch_mp=0, shared_fc=0``, one-layer towers and
     ``tower_hidden=hidden`` compute exactly what ``ModificationPlanner`` with
@@ -563,8 +569,11 @@ class MultitaskPlanner(nn.Module):
         super().__init__()
         if conditioning not in MT_CONDITIONING:
             raise ValueError(f"conditioning must be one of {MT_CONDITIONING}, got {conditioning!r}")
-        if conditioning in ("none", "parallel", "cascade"):
+        if conditioning in ("none", "parallel"):
             site_reagent = False
+        elif conditioning == "cascade":
+            # Site sees the reagent id. The reagent tower does not see a family.
+            site_reagent = True
         self.conditioning = conditioning
         if shared_mp < 0 or branch_mp < 0 or shared_fc < 0:
             raise ValueError("shared_mp, branch_mp and shared_fc must be >= 0")
@@ -610,20 +619,20 @@ class MultitaskPlanner(nn.Module):
 
         th = self.tower_hidden
         if conditioning in ("parallel", "cascade"):
-            fam_in = hidden + gap_dim
-            self.family_mix = _mlp_hidden(fam_in, th, family_tower_layers, dropout)
-            fam_h = _hidden_width(fam_in, th, family_tower_layers)
-            self.family_out = nn.Linear(fam_h, n_families)
+            self.family_mix = None
+            self.family_out = None
             self.family_tower = None
-            reag_in = hidden + gap_dim + (fam_h if conditioning == "cascade" else 0)
+            reag_in = hidden + gap_dim
             self.reagent_mix = _mlp_hidden(reag_in, th, reagent_tower_layers, dropout)
             reag_h = _hidden_width(reag_in, th, reagent_tower_layers)
             self.reagent_out = nn.Linear(reag_h, n_reagents)
             self.reagent_tower = None
             site_in = hidden * 2 + hidden + gap_dim
             if conditioning == "cascade":
-                site_in += reag_h
-            self.site_reagent_emb = None
+                self.site_reagent_emb = nn.Embedding(n_reagents, hidden)
+                site_in += hidden
+            else:
+                self.site_reagent_emb = None
         else:
             self.family_mix = None
             self.family_out = None
@@ -642,6 +651,10 @@ class MultitaskPlanner(nn.Module):
                 self.site_reagent_emb = None
         self.site_mix = _site_mix(site_in, th, site_tower_layers)
         self.site_head = nn.Linear(th, 1)
+
+    @property
+    def has_family_head(self) -> bool:
+        return self.family_out is not None or self.family_tower is not None
 
     def arch_meta(self) -> dict:
         return {
@@ -695,14 +708,14 @@ class MultitaskPlanner(nn.Module):
         return self.family_mix(torch.cat([z_f, gap], dim=-1))
 
     def family_logits(self, z_f, gap):
+        if not self.has_family_head:
+            raise RuntimeError("this planner has no family head")
         if self.family_tower is not None:
             return self.family_tower(torch.cat([z_f, gap], dim=-1))
         return self.family_out(self.family_hidden(z_f, gap))
 
     def reagent_hidden(self, z_r, fam_feat, gap, atom_emb_r, batch, n_graphs, fam_h=None):
-        if self.conditioning == "cascade":
-            return self.reagent_mix(torch.cat([z_r, gap, fam_h], dim=-1))
-        if self.conditioning == "parallel":
+        if self.conditioning in ("cascade", "parallel"):
             return self.reagent_mix(torch.cat([z_r, gap], dim=-1))
         local = _seg_max(atom_emb_r, batch, n_graphs)
         if self.conditioning == "none":
@@ -717,9 +730,7 @@ class MultitaskPlanner(nn.Module):
 
     def site_logits(self, atom_emb_s, z_s, gap, batch, reagent_idx=None, reag_h=None):
         parts = [atom_emb_s, z_s[batch], gap[batch]]
-        if self.conditioning == "cascade":
-            parts.append(reag_h[batch])
-        elif self.site_reagent_emb is not None:
+        if self.conditioning == "cascade" or self.site_reagent_emb is not None:
             if reagent_idx is None:
                 reag = z_s.new_zeros(z_s.size(0), self.hidden)
             else:
@@ -754,10 +765,7 @@ class MultitaskPlanner(nn.Module):
         gap_t = self._gap(z, gap)
         z_r = self._slice(z, "reagent", self.hidden)
         if self.conditioning in ("parallel", "cascade"):
-            fam_h = None
-            if self.conditioning == "cascade":
-                fam_h = self.family_hidden(self._slice(z, "family", self.hidden), gap_t)
-            return self.reagent_out(self.reagent_hidden(z_r, None, gap_t, None, None, None, fam_h=fam_h))
+            return self.reagent_out(self.reagent_hidden(z_r, None, gap_t, None, None, None))
         if atom_emb is None:
             local = torch.zeros(z.size(0), self.hidden * 2, device=z.device, dtype=z.dtype)
         else:
@@ -775,19 +783,12 @@ class MultitaskPlanner(nn.Module):
         B, N, _ = emb.shape
         batch = torch.arange(B, device=emb.device).repeat_interleave(N)
         gap_t = self._gap(z, gap)
-        reag_h = None
-        if self.conditioning == "cascade":
-            fam_h = self.family_hidden(self._slice(z, "family", self.hidden), gap_t)
-            reag_h = self.reagent_hidden(
-                self._slice(z, "reagent", self.hidden), None, gap_t, None, None, None, fam_h=fam_h
-            )
         logits = self.site_logits(
             emb.reshape(B * N, -1),
             self._slice(z, "site", self.hidden),
             gap_t,
             batch,
             reagent_idx,
-            reag_h=reag_h,
         ).view(B, N)
         if B == 1:
             return logits.squeeze(0)

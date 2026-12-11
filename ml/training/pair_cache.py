@@ -9,7 +9,9 @@ parallel, and stores flat numpy arrays:
   applicable-reagent masks;
 * per pair: family / reagent index, the exact child−parent gap, parent and child
   properties, labeled site atoms, the reagent's candidate sites and which of
-  them give the labeled child. Training batches replace the exact gap with a
+  them give the labeled child. Each candidate also stores its site number:
+  candidates that yield the same product are one site, numbered from 0 by the
+  lowest reacting-atom index. Training batches replace the exact gap with a
   target the recorded child is closer to.
 
 The labels, masks, and candidates are the ones ``PairDataset`` builds on the
@@ -28,7 +30,7 @@ import numpy as np
 import pandas as pd
 
 SPLIT_CODES = {"train": 0, "val": 1, "test": 2}
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 
 def _largest_remainder(n: int, fractions) -> np.ndarray:
@@ -220,7 +222,7 @@ def _featurize_parent(task):
 
     from backend.app.services.reaction_primitives import matching_group_ids, matching_reaction_ids
     from ml.models.architectures import mol_to_graph
-    from ml.site_candidates import positive_mask, reaction_sites
+    from ml.site_candidates import positive_mask, product_groups, reaction_sites
     from ml.training.train_planner import _parse_sites
 
     parent, rows = task  # rows: list of (row_idx, child, raw_reagent, site_json)
@@ -234,19 +236,25 @@ def _featurize_parent(task):
     rxn_cache: dict = {}
     keys: dict = {}
     key_cands: list = []
+    key_groups: list = []
     pairs = []
     for row_idx, child, raw_reag, site_json in rows:
         if Chem.MolFromSmiles(child) is None:
             continue
         if raw_reag not in keys:
             cands = reaction_sites(mol, parent, _W["smarts"].get(raw_reag, []), rxn_cache)
+            group_of = [0] * len(cands)
+            for g, members in enumerate(product_groups(cands)):
+                for m in members:
+                    group_of[m] = g
             keys[raw_reag] = (len(key_cands), cands)
             key_cands.append([list(c.atoms) for c in cands])
+            key_groups.append(group_of)
         kid, cands = keys[raw_reag]
         sites = _parse_sites(site_json)
         pos = positive_mask(cands, child, sites)
         pairs.append((row_idx, kid, sites, [i for i, p in enumerate(pos) if p]))
-    return parent, x.numpy(), edge.numpy(), fam_allow, reag_match, key_cands, pairs
+    return parent, x.numpy(), edge.numpy(), fam_allow, reag_match, key_cands, key_groups, pairs
 
 
 def _csr(lists, dtype=np.int32):
@@ -306,6 +314,7 @@ def build_pair_cache(data_csv: Path, cache_path: Path, workers: int = 8) -> Path
     P_x, P_e, P_fam, P_reag = [], [], [], []
     pair_rows, pair_parent, pair_key, pair_sites, pair_pos = [], [], [], [], []
     key_cand_lists: list = []  # per key: list of candidate atom lists
+    key_group_lists: list = []
     with mp.get_context("fork").Pool(
         workers, initializer=_worker_init, initargs=(smarts, fam_to_idx, reag_to_idx)
     ) as pool:
@@ -314,7 +323,7 @@ def build_pair_cache(data_csv: Path, cache_path: Path, workers: int = 8) -> Path
                 print(f"  parents {n}/{len(tasks)}", flush=True)
             if res is None:
                 continue
-            _parent, x, edge, fam_allow, reag_match, key_cands, pairs = res
+            _parent, x, edge, fam_allow, reag_match, key_cands, key_groups, pairs = res
             pid = len(P_x)
             P_x.append(x)
             P_e.append(edge)
@@ -322,6 +331,7 @@ def build_pair_cache(data_csv: Path, cache_path: Path, workers: int = 8) -> Path
             P_reag.append(reag_match)
             key_base = len(key_cand_lists)
             key_cand_lists.extend(key_cands)
+            key_group_lists.extend(key_groups)
             for row_idx, kid, sites, pos in pairs:
                 pair_rows.append(row_idx)
                 pair_parent.append(pid)
@@ -342,6 +352,7 @@ def build_pair_cache(data_csv: Path, cache_path: Path, workers: int = 8) -> Path
     key_ptr = np.zeros(len(key_cand_lists) + 1, dtype=np.int64)
     key_ptr[1:] = np.cumsum([len(k) for k in key_cand_lists])
     cand_ptr, cand_atoms = _csr([c for k in key_cand_lists for c in k])
+    cand_group = np.asarray([g for groups in key_group_lists for g in groups], dtype=np.int16)
     site_ptr, site_atoms = _csr(pair_sites)
     pos_ptr, pos_idx = _csr(pair_pos)
     rows = np.asarray(pair_rows, dtype=np.int64)
@@ -376,6 +387,7 @@ def build_pair_cache(data_csv: Path, cache_path: Path, workers: int = 8) -> Path
         key_ptr=key_ptr,
         cand_ptr=cand_ptr,
         cand_atoms=cand_atoms,
+        cand_group=cand_group,
         n_rows=np.int64(len(df)),
     )
     meta = {
@@ -449,7 +461,7 @@ class PairCache:
         from ml.planner_gap import encode_property_gaps, sample_gap_reducing_targets
 
         xs, es, batch_vec = [], [], []
-        site_t_idx, cand_seg, cand_atom_idx, cand_atom_cand, cand_pos = [], [], [], [], []
+        site_t_idx, cand_seg, cand_atom_idx, cand_atom_cand, cand_pos, cand_group = [], [], [], [], [], []
         off = 0
         n_cand = 0
         for b, i in enumerate(idx):
@@ -472,6 +484,7 @@ class PairCache:
                 atoms = atoms[(atoms >= 0) & (atoms < n)]
                 cand_seg.append(b)
                 cand_pos.append(local in pos)
+                cand_group.append(int(self.cand_group[c]))
                 cand_atom_idx.append(atoms + off)
                 cand_atom_cand.append(np.full(len(atoms), n_cand, dtype=np.int64))
                 n_cand += 1
@@ -499,6 +512,7 @@ class PairCache:
             "site_idx": cat(site_t_idx, np.int64),
             "cand_seg": torch.tensor(cand_seg, dtype=torch.long),
             "cand_pos": torch.tensor(cand_pos, dtype=torch.bool),
+            "cand_group": torch.tensor(cand_group, dtype=torch.long),
             "cand_atom_idx": cat(cand_atom_idx, np.int64),
             "cand_atom_cand": cat(cand_atom_cand, np.int64),
             "n_cand": n_cand,

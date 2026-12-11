@@ -276,7 +276,7 @@ def _eval_inference_metrics(
 def train(
     data_csv: Path,
     out_dir: Path,
-    epochs: int = 30,
+    epochs: int = 100,
     batch_size: int = 8,
     lr: float = 2e-4,
     *,
@@ -683,7 +683,7 @@ if __name__ == "__main__":
     )
     ap.add_argument("--data", type=Path, default=Path("data/processed/unified_pairs.csv"))
     ap.add_argument("--out", type=Path, default=None, help="default ml/checkpoints (legacy), output/multitask (multitask)")
-    ap.add_argument("--epochs", type=int, default=30)
+    ap.add_argument("--epochs", type=int, default=100)
     ap.add_argument("--patience", type=int, default=7)
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--jitter-prob", type=float, default=0.0)

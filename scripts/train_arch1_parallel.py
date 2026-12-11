@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Architecture 1: 3 MP layers, 2 shared FC, independent family / reagent / site heads.
+"""Architecture 1: 3 MP layers, 2 shared FC, independent reagent and site heads.
 
 Seeded 80% train / 10% val / 10% test split (parent-grouped, reagent-stratified, ``--seed`` default 42).
 Writes ``output/arch1/planner.pt``.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Architecture 3: 3 MP layers, no shared FC, cascade family → reagent → site.
+"""Architecture 3: 3 MP layers, no shared FC. Site head reads the true reagent id.
 
 Seeded 80% train / 10% val / 10% test split (parent-grouped, reagent-stratified, ``--seed`` default 42).
 Writes ``output/arch3/planner.pt``.

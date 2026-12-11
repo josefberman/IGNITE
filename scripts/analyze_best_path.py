@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Plot mean best_path ``overall.score`` and ``fit.mape_normalized`` vs generation.
+"""Plot mean best_path score, normalized MAPE, and SA score vs generation.
 
 ``--run`` executes the benchmark first at a fixed beam of width=2, top_k=1,
 depth=20 (logs under ``logs/benchmark_w2_k1_d20``), then plots those logs.
@@ -7,7 +7,8 @@ depth=20 (logs under ``logs/benchmark_w2_k1_d20``), then plots those logs.
 Score direction: ``overall.score`` is ``ScoreBreakdown.total`` (MAPE + SAScore
 penalty) and the beam search ranks ascending, so
 LOWER IS BETTER. ``fit.mape_normalized`` is the logged MAPE term (MAPE/100,
-capped at 1) and is also lower-is-better. The y-axes are labelled accordingly.
+capped at 1). ``synthesis_ease.sascore`` is the raw SA score. All three are
+lower-is-better. The y-axes are labelled accordingly.
 
 Variable-length policy (carry-forward): best paths have different lengths
 (a run may finish with a best molecule found at generation 2 of 8). For each
@@ -157,6 +158,13 @@ METRICS = (
         "value_name": "mape_normalized",
         "ylabel": "Best-path normalized MAPE (lower is better)",
         "title": "Best-path normalized MAPE vs generation (carry-forward after path end)",
+    },
+    {
+        "keys": ("synthesis_ease", "sascore"),
+        "stem": "best_path_sascore_vs_generation",
+        "value_name": "sascore",
+        "ylabel": "Best-path SA score (lower is better)",
+        "title": "Best-path SA score vs generation (carry-forward after path end)",
     },
 )
 
