@@ -355,7 +355,7 @@ These three scores are how a training pair is graded. Each head is graded on its
 score = 0.25 × (family top-1) + (site top-1 | true reagent) + (reagent top-1 | true family)
 ```
 
-Family is down-weighted because a correct reagent already implies a family. Early stopping keeps the epoch with the highest validation score. Patience is 7. The test split is scored once, on that epoch.
+Family is down-weighted because a correct reagent already implies a family. Early stopping keeps the epoch with the highest validation score. Patience is 7. The test split is scored once, on that epoch. The test line prints that epoch and, for the family, the reagent, and the site, micro-F1 and macro-F1. Micro-F1 is the top-1 of that head. Reagent micro-F1 is the reagent chosen under the predicted family. Macro-F1 is the unweighted mean of per-class F1, and a class counts if it is a true label or a prediction. A site class is the local site number.
 
 | Name | What is supplied | Definition |
 | --- | --- | --- |
